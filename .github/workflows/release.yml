@@ -40,11 +40,43 @@ jobs:
           Copy-Item target/x86_64-pc-windows-msvc/release/pst2mailcow.exe $out/
           Copy-Item target/x86_64-pc-windows-msvc/release/p2m.exe $out/
           Copy-Item README.md, config.example.json, LICENSE-MIT, LICENSE-APACHE $out/
-          Compress-Archive -Path "$out/*" -DestinationPath "$out.zip"
+          Compress-Archive -Path "$out/*" -DestinationPath "${out}.zip"
+          $zipHash = (Get-FileHash "${out}.zip" -Algorithm SHA256).Hash.ToLower()
+          $exeHash = (Get-FileHash "$out/pst2mailcow.exe" -Algorithm SHA256).Hash.ToLower()
+          $sums = @("$zipHash  ${out}.zip", "$exeHash  pst2mailcow.exe") -join "`n"
+          [System.IO.File]::WriteAllText("SHA256SUMS.txt", "$sums`n")
 
-      - name: Upload release asset
+      - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
-          files: pst2mailcow-${{ github.ref_name }}-windows-x64.zip
-          generate_release_notes: true
+          files: |
+            pst2mailcow-${{ github.ref_name }}-windows-x64.zip
+            target/x86_64-pc-windows-msvc/release/pst2mailcow.exe
+            SHA256SUMS.txt
+          body: |
+            # pst2mailcow ${{ github.ref_name }} – portable Windows-App
+
+            `pst2mailcow` migriert E-Mails, Termine und Kontakte aus einer Outlook-PST/OST-Datei nach mailcow mit SOGo: E-Mails per IMAP, Termine per CalDAV, Kontakte per CardDAV.
+
+            ## Download
+
+            | Datei | Inhalt |
+            |---|---|
+            | `pst2mailcow-${{ github.ref_name }}-windows-x64.zip` | Empfohlen: GUI (`pst2mailcow.exe`), CLI (`p2m.exe`), README, Beispielkonfiguration und Lizenzen |
+            | `pst2mailcow.exe` | Nur die portable GUI als einzelne Datei |
+            | `SHA256SUMS.txt` | SHA-256-Prüfsummen der Dateien |
+
+            ## Start
+
+            1. ZIP entpacken oder die einzelne EXE herunterladen.
+            2. `pst2mailcow.exe` starten – keine Installation, kein WebView2, keine VC++-Redistributable.
+            3. Beim ersten Start entsteht daneben `pst2mailcow-data\` mit dem Journal.
+
+            Windows 10/11, x86_64. Der Build verwendet die statische CRT und ist vollständig portabel.
+
+            ## Hinweise
+
+            - Die GUI speichert keine Passwörter.
+            - Die Live-Abnahme gegen einen echten mailcow-/SOGo-Server steht noch aus; Details im README unter „Bekannte Grenzen“.
+            - Prüfsumme prüfen: `Get-FileHash .\pst2mailcow-${{ github.ref_name }}-windows-x64.zip -Algorithm SHA256`
           fail_on_unmatched_files: true

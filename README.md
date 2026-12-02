@@ -11,6 +11,8 @@
 Die Anwendung ist zu 100 % in Rust geschrieben. Es gibt keinen Installer, keine WebView2-Abhängigkeit und keine separate Laufzeitumgebung. Die GUI basiert auf `egui`/`eframe`, die CLI ist dieselbe Engine ohne Fenster.
 
 > **Status v0.1.0:** Der Build ist vollständig, die PST-Lesestrecke wurde gegen öffentliche Test-PSTs geprüft. Die Live-Abnahme gegen einen echten mailcow-/SOGo-Server ist in dieser Build-Umgebung nicht möglich gewesen und bleibt der letzte Freigabeschritt. Details unter [Bekannte Grenzen](#bekannte-grenzen).
+>
+> **Download:** [Neueste Version herunterladen](https://github.com/Thumbling/.pst2mailcow/releases/latest) – ZIP entpacken und `pst2mailcow.exe` starten. Alternativ liegt die portable GUI als einzelne EXE im Release.
 
 ---
 
@@ -430,10 +432,10 @@ Aktuell enthalten:
 - **Core:** Ordnerauswahl, Zielzuordnung, Plan-Hash, Journal-Zustände, Resume inkl. getrenntem Ziel-Fingerabdruck.
 - **Formats:** MIME-Header/Body/Anhang, Quoted-Printable, RFC-2047-Kurzwörter, Anzeigenamen-Quoting, vCard 3.0, Verteilergrenze, iCalendar inkl. wöchentlicher RRULE.
 - **Targets:** modifiziertes UTF-7.
-- **GUI:** Kontrastmatrix aller Textfarb-Rollen gegen die tatsächlichen Flächen (mindestens 4.5:1, inklusive Schwarz-auf-Dunkel-Gegenprobe), automatische SOGo-URL-Vorbelegung, headless PST → Ordner → Ziel → Plan mit echter PST-Fixture sowie sichtbare Navigation bei 120 Ordnern.
+- **GUI:** Kontrastmatrix aller Textfarb-Rollen gegen die tatsächlichen Flächen (mindestens 4.5:1, inklusive Schwarz-auf-Dunkel-Gegenprobe), Kontrast der tatsächlich gezeichneten Text-Shapes, automatische SOGo-URL-Vorbelegung, headless PST → Ordner → Ziel → Plan mit echter PST-Fixture, klickbare Ordnerauswahl, sichtbare Navigation bei 120 Ordnern, feste Fußleisten bei kleinen Fenstern und ein sichtbarer Startfehler im Report statt eines hängenden Ablaufs.
 - **End-to-End:** echte Engine, echter IMAP-Client und echter DAV-Client gegen lokale Mock-Server; eine Mail wird per `APPEND` geschrieben, Termin und Kontakt werden per `PUT` als iCalendar/vCard übertragen.
 
-Aktuell: 5 Tests im Core, 10 in den Formaten, 1 in den Targets, 6 in der GUI und 1 End-to-End-Test (23 gesamt).
+Aktuell: 5 Tests im Core, 10 in den Formaten, 1 in den Targets, 13 in der GUI und 1 End-to-End-Test (30 gesamt).
 
 Zusätzlich wurde die PST-Lesestrecke manuell gegen öffentliche, redistributable Fixtures geprüft:
 
@@ -454,7 +456,7 @@ Weitere PSTs sind **nicht** im Repository, weil ihre Herkunft/Lizenz je Datei ge
 - `pypstreader`-Fixture-Korpus (MIT/Apache-2.0), u. a. `pstsdk-test_unicode.pst`, `pstsdk-sample1.pst`, `pstsdk-sample2.pst`, `javalibpst-dist-list.pst`
 - `pst-viewer`-Samples (Apache-2.0), u. a. `alpha-beta-gamma-delta.pst`, `contacts.pst`
 
-Die CI führt keine Live-IMAP-/DAV-Tests gegen einen echten Server aus. Der End-to-End-Test verwendet stattdessen lokale Mock-Server und benötigt kein mailcow/SOGo. Die CI prüft Formatierung, Workspace-Tests, den Linux-Build und den portablen Windows-MSVC-Build (`pst2mailcow.exe`, `p2m.exe`). Der Release-Workflow erzeugt bei einem `v*`-Tag ein ZIP mit beiden EXEs, README, Beispielkonfiguration und Lizenzen.
+Die CI führt keine Live-IMAP-/DAV-Tests gegen einen echten Server aus. Der End-to-End-Test verwendet stattdessen lokale Mock-Server und benötigt kein mailcow/SOGo. Die CI prüft Formatierung, Workspace-Tests, den Linux-Build und den portablen Windows-MSVC-Build (`pst2mailcow.exe`, `p2m.exe`). Der Release-Workflow erzeugt bei einem `v*`-Tag ein ZIP mit beiden EXEs, README, Beispielkonfiguration und Lizenzen sowie die GUI als einzelne EXE und eine `SHA256SUMS.txt`.
 
 ---
 
