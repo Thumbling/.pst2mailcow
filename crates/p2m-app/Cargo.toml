@@ -21,3 +21,4 @@ hex.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+p2m-targets = { path = "../p2m-targets", features = ["test-loopback-dav"] }

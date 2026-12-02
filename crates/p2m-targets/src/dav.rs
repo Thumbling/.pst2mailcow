@@ -10,10 +10,23 @@ pub struct DavTarget {
     agent: ureq::Agent,
     auth: String,
     user: String,
+    allow_loopback_http: bool,
 }
 
 impl DavTarget {
     pub fn new(user: &str, password: &str) -> Self {
+        Self::new_inner(user, password, false)
+    }
+
+    /// Test-only constructor for local mock servers. It permits plain HTTP
+    /// only for loopback hosts; production uses [`DavTarget::new`].
+    #[cfg(feature = "test-loopback-dav")]
+    #[doc(hidden)]
+    pub fn new_for_local_http(user: &str, password: &str) -> Self {
+        Self::new_inner(user, password, true)
+    }
+
+    fn new_inner(user: &str, password: &str, allow_loopback_http: bool) -> Self {
         let auth = format!(
             "Basic {}",
             base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"))
@@ -27,6 +40,7 @@ impl DavTarget {
             agent,
             auth,
             user: user.to_string(),
+            allow_loopback_http,
         }
     }
 
@@ -40,9 +54,18 @@ impl DavTarget {
     }
 }
 
+fn is_loopback_http(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    parsed.scheme() == "http"
+        && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1"))
+}
+
 impl DavSink for DavTarget {
     fn ensure_collection(&mut self, collection_url: &str) -> Result<()> {
-        if !collection_url.starts_with("https://") {
+        let loopback_http = self.allow_loopback_http && is_loopback_http(collection_url);
+        if !collection_url.starts_with("https://") && !loopback_http {
             return Err(Error::new(
                 ErrorCode::TargetInvalid,
                 "DAV-Collection muss HTTPS verwenden",

@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::domain::{
     AppendResult, DavResult, ItemKind, MapiItem, MigrationPlan, PlannedItem, ProgressEvent,
-    Rendered, SourceItem, TargetRef,
+    Rendered, ScanResult, SourceItem, TargetRef,
 };
 use crate::error::{Error, ErrorCode, Result};
 use crate::journal::{DeliveryRecord, ItemState, Journal};
@@ -306,6 +306,50 @@ impl<'a> Engine<'a> {
             Some(&error.message),
         )
     }
+}
+
+/// Runs one planned migration through the journal and the supplied targets.
+///
+/// GUI, CLI and the end-to-end tests share this orchestration so journal import,
+/// engine construction and finish-on-success cannot drift between them.
+pub fn run_migration(
+    plan: &MigrationPlan,
+    scan: &ScanResult,
+    journal: &Journal,
+    source: &dyn ItemSource,
+    renderer: &dyn Renderer,
+    mail: &mut dyn MailSink,
+    dav: &mut dyn DavSink,
+    verify_percent: u8,
+    finish_on_success: bool,
+    progress: &mut dyn FnMut(ProgressEvent),
+) -> Result<RunOutcome> {
+    let pairs: Vec<_> = plan
+        .items
+        .iter()
+        .map(|item| (item.source.clone(), item.target.clone()))
+        .collect();
+    journal.import_scan(scan, &pairs)?;
+    journal.integrity_check()?;
+
+    let mut engine = Engine {
+        plan,
+        journal: journal.clone(),
+        source,
+        renderer,
+        mail,
+        dav,
+        verify_percent,
+        stop_on_error: false,
+    };
+    let outcome = engine.run(progress)?;
+    // Keep the run open after failures so the next start resumes it and retries
+    // only the failed/pending items instead of duplicating successes. A CLI run
+    // stopped by --limit also stays open.
+    if outcome.failed == 0 && finish_on_success {
+        journal.finish()?;
+    }
+    Ok(outcome)
 }
 
 fn group_by_target(items: &[PlannedItem]) -> BTreeMap<TargetRef, Vec<PlannedItem>> {

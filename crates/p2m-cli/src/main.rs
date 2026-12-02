@@ -4,8 +4,8 @@ use std::io::Write as _;
 use std::path::Path;
 
 use p2m_core::config::{AppPaths, RunConfig};
-use p2m_core::domain::{ProgressEvent, ScannedFolder, SourceItem, TargetRef};
-use p2m_core::engine::{DavSink, Engine, ItemSource, MailSink, Renderer, RunOutcome, plan_hash};
+use p2m_core::domain::{ProgressEvent, ScannedFolder};
+use p2m_core::engine::{DavSink, MailSink, Renderer, RunOutcome, plan_hash, run_migration};
 use p2m_core::error::{Error, ErrorCode, Result};
 use p2m_core::journal::Journal;
 use p2m_core::plan::{build_from_config, selected_folder_paths};
@@ -235,14 +235,6 @@ fn cmd_run(args: &[String]) -> Result<()> {
         &source_hash,
         &config.target_key(),
     )?;
-    let pairs: Vec<(SourceItem, TargetRef)> = plan
-        .items
-        .iter()
-        .map(|i| (i.source.clone(), i.target.clone()))
-        .collect();
-    journal.import_scan(&scan, &pairs)?;
-    journal.integrity_check()?;
-
     let imap_config = config.imap.clone();
     let dav_config = config.dav.clone();
     let mut imap = match &imap_config {
@@ -289,22 +281,18 @@ fn cmd_run(args: &[String]) -> Result<()> {
         }
     };
 
-    let mut engine = Engine {
-        plan: &plan,
-        journal: journal.clone(),
-        source: &reader as &dyn ItemSource,
-        renderer: &StandardRenderer,
-        mail: mail_sink,
-        dav: dav_sink,
-        verify_percent: config.verify_percent.min(100),
-        stop_on_error: false,
-    };
-    let outcome = engine.run(&mut progress)?;
-    // A failed or deliberately limited run stays open. Resuming then skips
-    // delivered items and retries only what is still pending or failed.
-    if outcome.failed == 0 && limit == usize::MAX {
-        journal.finish()?;
-    }
+    let outcome = run_migration(
+        &plan,
+        &scan,
+        &journal,
+        &reader,
+        &StandardRenderer,
+        mail_sink,
+        dav_sink,
+        config.verify_percent.min(100),
+        limit == usize::MAX,
+        &mut progress,
+    )?;
     print_outcome(&outcome);
     let summary = journal.summary()?;
     println!(

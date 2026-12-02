@@ -13,3 +13,8 @@ base64.workspace = true
 urlencoding.workspace = true
 url = "2.5"
 chrono.workspace = true
+
+[features]
+# Test-only loopback HTTP transport for the local mock DAV server. Never
+# enabled in application builds.
+test-loopback-dav = []

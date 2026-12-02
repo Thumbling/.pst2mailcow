@@ -431,8 +431,9 @@ Aktuell enthalten:
 - **Formats:** MIME-Header/Body/Anhang, Quoted-Printable, RFC-2047-Kurzwörter, Anzeigenamen-Quoting, vCard 3.0, Verteilergrenze, iCalendar inkl. wöchentlicher RRULE.
 - **Targets:** modifiziertes UTF-7.
 - **GUI:** Kontrastmatrix aller Textfarb-Rollen gegen die tatsächlichen Flächen (mindestens 4.5:1, inklusive Schwarz-auf-Dunkel-Gegenprobe), automatische SOGo-URL-Vorbelegung, headless PST → Ordner → Ziel → Plan mit echter PST-Fixture sowie sichtbare Navigation bei 120 Ordnern.
+- **End-to-End:** echte Engine, echter IMAP-Client und echter DAV-Client gegen lokale Mock-Server; eine Mail wird per `APPEND` geschrieben, Termin und Kontakt werden per `PUT` als iCalendar/vCard übertragen.
 
-Aktuell: 5 Tests im Core, 10 in den Formaten, 1 in den Targets und 6 in der GUI (22 gesamt).
+Aktuell: 5 Tests im Core, 10 in den Formaten, 1 in den Targets, 6 in der GUI und 1 End-to-End-Test (23 gesamt).
 
 Zusätzlich wurde die PST-Lesestrecke manuell gegen öffentliche, redistributable Fixtures geprüft:
 
@@ -442,13 +443,18 @@ p2m scan fixtures/contacts.pst --render
 p2m scan fixtures/javalibpst-dist-list.pst --render
 ```
 
-Diese PSTs sind **nicht** im Repository, weil sie Binärdateien sind und ihre Herkunft/Lizenz je Datei geprüft werden muss. Die verwendeten öffentlichen Fixtures stammen aus:
+Für die automatisierten Tests liegen zwei geprüfte Binär-Fixtures im Repository:
+
+- `crates/p2m-app/tests/fixtures/migration-sample.pst` aus dem `pypstreader`-Fixture-Korpus (`javalibpst-dist-list.pst`, MIT/Apache-2.0), SHA-256 `c86841da106036b5abe5a2141dc7644cbb2bf8b504873515eb35a2efeb8c28ac`.
+- `crates/p2m-app/tests/fixtures/mail-sample.pst` aus demselben Korpus (`pstsdk-sample2.pst`, MIT/Apache-2.0), SHA-256 `587a1ae2785eb218d7d42a98d43ded546aa72670908269d7b3ab25a711a91871`.
+
+Weitere PSTs sind **nicht** im Repository, weil ihre Herkunft/Lizenz je Datei geprüft werden muss. Die zusätzlich manuell geprüften öffentlichen Fixtures stammen aus:
 
 - `outlook-pst` (MIT), `Empty.pst`
 - `pypstreader`-Fixture-Korpus (MIT/Apache-2.0), u. a. `pstsdk-test_unicode.pst`, `pstsdk-sample1.pst`, `pstsdk-sample2.pst`, `javalibpst-dist-list.pst`
 - `pst-viewer`-Samples (Apache-2.0), u. a. `alpha-beta-gamma-delta.pst`, `contacts.pst`
 
-Die CI führt keine Live-IMAP-/DAV-Tests aus. Sie prüft Formatierung, Workspace-Tests, den Linux-Build und den portablen Windows-MSVC-Build (`pst2mailcow.exe`, `p2m.exe`). Der Release-Workflow erzeugt bei einem `v*`-Tag ein ZIP mit beiden EXEs, README, Beispielkonfiguration und Lizenzen.
+Die CI führt keine Live-IMAP-/DAV-Tests gegen einen echten Server aus. Der End-to-End-Test verwendet stattdessen lokale Mock-Server und benötigt kein mailcow/SOGo. Die CI prüft Formatierung, Workspace-Tests, den Linux-Build und den portablen Windows-MSVC-Build (`pst2mailcow.exe`, `p2m.exe`). Der Release-Workflow erzeugt bei einem `v*`-Tag ein ZIP mit beiden EXEs, README, Beispielkonfiguration und Lizenzen.
 
 ---
 
@@ -456,7 +462,7 @@ Die CI führt keine Live-IMAP-/DAV-Tests aus. Sie prüft Formatierung, Workspace
 
 Diese Punkte sind bewusst offen und vor einem Produktiveinsatz zu adressieren:
 
-1. **Keine Live-Abnahme in dieser Umgebung.** Es stand kein mailcow/SOGo-Server und kein echtes Postfach zur Verfügung. Die Protokolladapter kompilieren und sind implementiert, aber nicht gegen einen echten Server verifiziert.
+1. **Keine Live-Abnahme in dieser Umgebung.** Es stand kein mailcow/SOGo-Server und kein echtes Postfach zur Verfügung. Die Protokolladapter sind implementiert und werden im End-to-End-Test gegen lokale Mock-Server geprüft, aber nicht gegen einen echten Server verifiziert.
 2. **Windows-Build und GUI-Smoke-Test** wurden lokal mit statischer CRT gebaut bzw. gestartet; eine visuelle Abnahme auf mehreren DPI-Stufen und ein Test auf einem frischen Windows-Rechner stehen noch aus. Die CI reproduziert den portablen MSVC-Build.
 3. **Eingebettete Nachrichten** können fehlschlagen, wenn `PR_ATTACH_METHOD` in der Anhangstabelle/dem Anhangsobjekt fehlt (in Testfixtures beobachtet). Die äußere Nachricht wird dann ohne diesen Anhang geschrieben; der Report enthält eine Warnung.
 4. **ANSI-PST:** `String8` wird als CP1252 interpretiert. Andere Codepages (z. B. Kyrillisch, Japanisch) werden nicht korrekt dekodiert.

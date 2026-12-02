@@ -11,7 +11,7 @@ mod theme;
 use eframe::egui;
 use p2m_core::config::{AppPaths, RunConfig};
 use p2m_core::domain::{DavConfig, ImapConfig, ProgressEvent, ScanResult, ScannedFolder};
-use p2m_core::engine::{DavSink, Engine, ItemSource, MailSink, RunOutcome};
+use p2m_core::engine::{RunOutcome, run_migration};
 use p2m_core::error::{Error, ErrorCode, Result};
 use p2m_core::journal::Journal;
 use p2m_core::plan::build_plan;
@@ -1627,39 +1627,28 @@ fn run_worker(
         &source_hash,
         &config.target_key(),
     )?;
-    let pairs: Vec<_> = plan
-        .items
-        .iter()
-        .map(|i| (i.source.clone(), i.target.clone()))
-        .collect();
     let scan = ScanResult {
         folders: plan.folders.clone(),
         ..Default::default()
     };
-    journal.import_scan(&scan, &pairs)?;
-    journal.integrity_check()?;
     let total = plan.items.len();
 
     let mut progress = |event: ProgressEvent| {
         let _ = tx.send(Msg::Progress(event));
         ctx.request_repaint();
     };
-    let mut engine = Engine {
-        plan: &plan,
-        journal: journal.clone(),
-        source: &reader as &dyn ItemSource,
-        renderer: &StandardRenderer,
-        mail: &mut imap as &mut dyn MailSink,
-        dav: &mut dav as &mut dyn DavSink,
-        verify_percent: config.verify_percent.min(100),
-        stop_on_error: false,
-    };
-    let outcome = engine.run(&mut progress)?;
-    // Keep the run open after failures so the next start resumes it and
-    // retries only the failed/pending items instead of duplicating successes.
-    if outcome.failed == 0 {
-        journal.finish()?;
-    }
+    let outcome = run_migration(
+        &plan,
+        &scan,
+        &journal,
+        &reader,
+        &StandardRenderer,
+        &mut imap,
+        &mut dav,
+        config.verify_percent.min(100),
+        true,
+        &mut progress,
+    )?;
     let summary = journal.summary()?;
     let failures = journal.failures()?;
     Ok(RunReport {
