@@ -239,12 +239,17 @@ struct LayoutProbe {
     folders_nav: Option<egui::Rect>,
     folders_next: Option<egui::Rect>,
     folders_back: Option<egui::Rect>,
+    folders_select_all: Option<egui::Rect>,
+    folder_checkbox: Option<egui::Rect>,
     folder_list: Option<egui::Rect>,
     target_nav: Option<egui::Rect>,
     target_plan: Option<egui::Rect>,
     target_back: Option<egui::Rect>,
     imap_card: Option<egui::Rect>,
     dav_card: Option<egui::Rect>,
+    review_start: Option<egui::Rect>,
+    report_new: Option<egui::Rect>,
+    report_folders: Option<egui::Rect>,
 }
 
 struct App {
@@ -409,9 +414,32 @@ impl App {
         }
     }
 
+    fn fail_start(&mut self, ctx: &egui::Context, message: String) {
+        // Do not let a failed retry show the previous run's success report or
+        // progress behind the new error.
+        self.rx = None;
+        self.running = false;
+        self.report = None;
+        self.log.clear();
+        self.progress_done = 0;
+        self.progress_total = 0;
+        self.current_target.clear();
+        self.run_error = Some(message);
+        self.screen = Screen::Report;
+        ctx.request_repaint();
+    }
+
     fn start_run(&mut self, ctx: &egui::Context) {
+        let validation_errors = self.target.validate();
+        if !validation_errors.is_empty() {
+            self.fail_start(
+                ctx,
+                format!("Zielkonto unvollständig: {}", validation_errors.join(" · ")),
+            );
+            return;
+        }
         let (Some(scan), Some(source)) = (self.scan.clone(), self.source.clone()) else {
-            self.run_error = Some("Keine Quelle geladen".to_string());
+            self.fail_start(ctx, "Keine Quelle geladen".to_string());
             return;
         };
         let include = self.selected_paths();
@@ -427,12 +455,12 @@ impl App {
         ) {
             Ok(p) => p,
             Err(error) => {
-                self.run_error = Some(error.message);
+                self.fail_start(ctx, format!("{}: {}", error.code.as_str(), error.message));
                 return;
             }
         };
         if plan.items.is_empty() {
-            self.run_error = Some("Der Plan enthält keine Elemente".to_string());
+            self.fail_start(ctx, "Der Plan enthält keine Elemente".to_string());
             return;
         }
         let config = RunConfig {
@@ -728,6 +756,61 @@ impl App {
             egui::pos2(ui.max_rect().left(), ui.max_rect().bottom() - 62.0),
             ui.max_rect().right_bottom(),
         );
+        section_title(
+            ui,
+            "Ordner auswählen",
+            "Nur markierte Ordner und ihre Unterordner werden importiert.",
+        );
+        ui.horizontal(|ui| {
+            let select_all = ui.button("Alle auswählen");
+            self.layout.folders_select_all = Some(select_all.rect);
+            if select_all.clicked() {
+                for node in &mut self.nodes {
+                    node.set_selected(true);
+                }
+            }
+            if ui.button("Keine auswählen").clicked() {
+                for node in &mut self.nodes {
+                    node.set_selected(false);
+                }
+            }
+            let selected = self
+                .nodes
+                .iter()
+                .map(SelectNode::selected_count)
+                .sum::<usize>();
+            ui.label(
+                egui::RichText::new(format!("{selected} Ordner markiert"))
+                    .size(12.0)
+                    .color(MUTED),
+            );
+        });
+        ui.add_space(8.0);
+        // `card` adds 16 px of margin on each side. Reserve that plus a small
+        // gap so the list cannot paint over the fixed navigation bar (the
+        // min-height clamp used to make that happen in shorter windows).
+        let available_for_list = (bar_rect.top() - ui.cursor().top() - 40.0).max(120.0);
+        let list_height = available_for_list.min(430.0);
+        let mut first_checkbox = None;
+        let list = card(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(list_height)
+                .show(ui, |ui| {
+                    if self.nodes.is_empty() {
+                        ui.label("Keine Ordner gefunden.");
+                    }
+                    for node in &mut self.nodes {
+                        folder_node(ui, node, &mut first_checkbox);
+                    }
+                });
+        });
+        self.layout.folder_list = Some(list.response.rect);
+        self.layout.folder_checkbox = first_checkbox;
+
+        // Draw and register the navigation after the scrollable list. The list
+        // is interactive over its whole surface and can reach into the bottom
+        // strip at small window sizes; painting the bar last keeps its buttons
+        // both visible and clickable.
         let mut bar_ui = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("folders_nav_bar")
@@ -750,48 +833,6 @@ impl App {
             });
         });
         self.layout.folders_nav = Some(bar_rect);
-        section_title(
-            ui,
-            "Ordner auswählen",
-            "Nur markierte Ordner und ihre Unterordner werden importiert.",
-        );
-        ui.horizontal(|ui| {
-            if ui.button("Alle auswählen").clicked() {
-                for node in &mut self.nodes {
-                    node.set_selected(true);
-                }
-            }
-            if ui.button("Keine auswählen").clicked() {
-                for node in &mut self.nodes {
-                    node.set_selected(false);
-                }
-            }
-            let selected = self
-                .nodes
-                .iter()
-                .map(SelectNode::selected_count)
-                .sum::<usize>();
-            ui.label(
-                egui::RichText::new(format!("{selected} Ordner markiert"))
-                    .size(12.0)
-                    .color(MUTED),
-            );
-        });
-        ui.add_space(8.0);
-        let list_height = (bar_rect.top() - ui.cursor().top() - 24.0).clamp(180.0, 430.0);
-        let list = card(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .max_height(list_height)
-                .show(ui, |ui| {
-                    if self.nodes.is_empty() {
-                        ui.label("Keine Ordner gefunden.");
-                    }
-                    for node in &mut self.nodes {
-                        folder_node(ui, node);
-                    }
-                });
-        });
-        self.layout.folder_list = Some(list.response.rect);
     }
 
     fn ui_target(&mut self, ui: &mut egui::Ui) {
@@ -806,6 +847,30 @@ impl App {
             egui::pos2(ui.max_rect().left(), ui.max_rect().bottom() - nav_height),
             ui.max_rect().right_bottom(),
         );
+        section_title(
+            ui,
+            "Zielkonto",
+            "IMAP für E-Mail, CalDAV/CardDAV für Termine und Kontakte.",
+        );
+        let form_height = (bar_rect.top() - ui.cursor().top() - 8.0).max(160.0);
+        egui::ScrollArea::vertical()
+            .max_height(form_height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                if ui.available_width() >= 900.0 {
+                    ui.columns(2, |columns| {
+                        self.layout.imap_card = Some(self.imap_card(&mut columns[0]));
+                        self.layout.dav_card = Some(self.dav_card(&mut columns[1]));
+                    });
+                } else {
+                    self.layout.imap_card = Some(self.imap_card(ui));
+                    ui.add_space(12.0);
+                    self.layout.dav_card = Some(self.dav_card(ui));
+                }
+            });
+
+        // As on the folder screen, create the fixed navigation last so a
+        // scroll area cannot cover or steal clicks from the primary action.
         let mut bar_ui = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("target_nav_bar")
@@ -838,27 +903,6 @@ impl App {
             });
         });
         self.layout.target_nav = Some(bar_rect);
-        section_title(
-            ui,
-            "Zielkonto",
-            "IMAP für E-Mail, CalDAV/CardDAV für Termine und Kontakte.",
-        );
-        let form_height = (bar_rect.top() - ui.cursor().top() - 8.0).max(160.0);
-        egui::ScrollArea::vertical()
-            .max_height(form_height)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                if ui.available_width() >= 900.0 {
-                    ui.columns(2, |columns| {
-                        self.layout.imap_card = Some(self.imap_card(&mut columns[0]));
-                        self.layout.dav_card = Some(self.dav_card(&mut columns[1]));
-                    });
-                } else {
-                    self.layout.imap_card = Some(self.imap_card(ui));
-                    ui.add_space(12.0);
-                    self.layout.dav_card = Some(self.dav_card(ui));
-                }
-            });
     }
 
     fn imap_card(&mut self, ui: &mut egui::Ui) -> egui::Rect {
@@ -947,73 +991,97 @@ impl App {
     }
 
     fn ui_review(&mut self, ui: &mut egui::Ui) {
-        section_title(
-            ui,
-            "Plan prüfen",
-            "Ein letzter Blick, dann startet der Import. Abgebrochene Läufe werden fortgesetzt.",
+        self.layout = LayoutProbe {
+            root: Some(ui.max_rect()),
+            ..Default::default()
+        };
+        // Keep the primary action in a fixed footer. With a long warning list
+        // or an error banner the old inline button could be pushed below the
+        // central panel, making the wizard look stuck at the review step.
+        let bar_rect = egui::Rect::from_min_max(
+            egui::pos2(ui.max_rect().left(), ui.max_rect().bottom() - 62.0),
+            ui.max_rect().right_bottom(),
         );
-        card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                stat(ui, "Gesamt", &self.plan_total.to_string());
-                stat(ui, "E-Mail", &self.plan_mail.to_string());
-                stat(ui, "Termine", &self.plan_cal.to_string());
-                stat(ui, "Kontakte", &self.plan_contacts.to_string());
-                stat(ui, "Daten", &format_bytes(self.plan_bytes));
-            });
-            ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new(format!(
-                    "Ziel: {}@{} · {}",
-                    self.target.user, self.target.host, self.target.calendar_url
-                ))
-                .size(12.0)
-                .color(MUTED),
-            );
-        });
-
-        if self.plan_total == 0 {
-            ui.add_space(12.0);
-            banner(ui, "Der Plan ist leer. Bitte Ordner auswählen.", WARN);
-        }
-        if !self.warnings.is_empty() {
-            ui.add_space(10.0);
-            for warning in self.warnings.iter().take(10) {
-                ui.label(
-                    egui::RichText::new(format!("· {warning}"))
-                        .size(12.0)
-                        .color(WARN),
+        let content_height = (bar_rect.top() - ui.cursor().top() - 8.0).max(120.0);
+        egui::ScrollArea::vertical()
+            .max_height(content_height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                section_title(
+                    ui,
+                    "Plan prüfen",
+                    "Ein letzter Blick, dann startet der Import. Abgebrochene Läufe werden fortgesetzt.",
                 );
-            }
-        }
+                card(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        stat(ui, "Gesamt", &self.plan_total.to_string());
+                        stat(ui, "E-Mail", &self.plan_mail.to_string());
+                        stat(ui, "Termine", &self.plan_cal.to_string());
+                        stat(ui, "Kontakte", &self.plan_contacts.to_string());
+                        stat(ui, "Daten", &format_bytes(self.plan_bytes));
+                    });
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Ziel: {}@{} · {}",
+                            self.target.user, self.target.host, self.target.calendar_url
+                        ))
+                        .size(12.0)
+                        .color(MUTED),
+                    );
+                });
 
-        ui.add_space(14.0);
-        card(ui, |ui| {
-            ui.label(egui::RichText::new("Was passiert?").strong());
-            ui.label("• E-Mails werden per IMAP APPEND in die passenden Ordner geschrieben.");
-            ui.label("• Termine werden als iCalendar, Kontakte als vCard 3.0 per HTTPS abgelegt.");
-            ui.label("• Vorhandene Zielobjekte werden nicht überschrieben.");
-            ui.label("• Ein Journal ermöglicht das Fortsetzen nach Abbruch.");
-        });
+                if self.plan_total == 0 {
+                    ui.add_space(12.0);
+                    banner(ui, "Der Plan ist leer. Bitte Ordner auswählen.", WARN);
+                }
+                if !self.warnings.is_empty() {
+                    ui.add_space(10.0);
+                    for warning in self.warnings.iter().take(10) {
+                        ui.label(
+                            egui::RichText::new(format!("· {warning}"))
+                                .size(12.0)
+                                .color(WARN),
+                        );
+                    }
+                }
 
-        if let Some(error) = &self.run_error {
-            ui.add_space(10.0);
-            banner(ui, error, BAD);
-        }
+                ui.add_space(14.0);
+                card(ui, |ui| {
+                    ui.label(egui::RichText::new("Was passiert?").strong());
+                    ui.label("• E-Mails werden per IMAP APPEND in die passenden Ordner geschrieben.");
+                    ui.label("• Termine werden als iCalendar, Kontakte als vCard 3.0 per HTTPS abgelegt.");
+                    ui.label("• Vorhandene Zielobjekte werden nicht überschrieben.");
+                    ui.label("• Ein Journal ermöglicht das Fortsetzen nach Abbruch.");
+                });
 
-        ui.add_space(14.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add_enabled(
+                if let Some(error) = &self.run_error {
+                    ui.add_space(10.0);
+                    banner(ui, error, BAD);
+                }
+            });
+
+        let mut bar_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("review_nav_bar")
+                .max_rect(bar_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        egui::Frame::NONE.show(&mut bar_ui, |ui| {
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let start = ui.add_enabled(
                     self.plan_total > 0,
                     egui::Button::new(egui::RichText::new("Migration starten").strong()),
-                )
-                .clicked()
-            {
-                self.start_run(ui.ctx());
-            }
-            if ui.button("← Zurück").clicked() {
-                self.screen = Screen::Target;
-            }
+                );
+                self.layout.review_start = Some(start.rect);
+                if start.clicked() {
+                    self.start_run(ui.ctx());
+                }
+                if ui.button("← Zurück").clicked() {
+                    self.screen = Screen::Target;
+                }
+            });
         });
     }
 
@@ -1031,16 +1099,22 @@ impl App {
                     .strong(),
             );
             ui.add_space(8.0);
+            // Keep the percentage outside the bar. egui paints ProgressBar
+            // text over the partially filled accent area with a single colour;
+            // that would put either light text on the light accent fill or dark
+            // text on the dark unfilled remainder.
             ui.add(
                 egui::ProgressBar::new(fraction)
                     .desired_width(ui.available_width())
-                    .show_percentage(),
+                    .fill(ACCENT),
             );
             ui.add_space(6.0);
             ui.label(
                 egui::RichText::new(format!(
-                    "{} von {} Elementen",
-                    self.progress_done, self.progress_total
+                    "{:.0}% · {} von {} Elementen",
+                    fraction * 100.0,
+                    self.progress_done,
+                    self.progress_total
                 ))
                 .size(12.0)
                 .color(MUTED),
@@ -1060,83 +1134,109 @@ impl App {
     }
 
     fn ui_report(&mut self, ui: &mut egui::Ui) {
-        section_title(ui, "Ergebnis", "Zusammenfassung des Laufs.");
-        if let Some(error) = &self.run_error {
-            banner(ui, error, BAD);
-            ui.add_space(12.0);
-        }
-        if let Some(report) = &self.report {
-            card(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    stat(ui, "Geschrieben", &report.outcome.written.to_string());
-                    stat(ui, "Verifiziert", &report.outcome.verified.to_string());
-                    stat(ui, "Übersprungen", &report.outcome.skipped.to_string());
-                    stat(ui, "Fehler", &report.outcome.failed.to_string());
-                    stat(ui, "Daten", &format_bytes(report.outcome.bytes));
-                });
-                if report.failed > 0 || report.pending > 0 {
-                    ui.add_space(8.0);
-                    banner(
-                        ui,
-                        "Der Lauf bleibt offen. Beim nächsten Start werden nur offene und fehlerhafte Elemente erneut versucht.",
-                        WARN,
-                    );
+        self.layout = LayoutProbe {
+            root: Some(ui.max_rect()),
+            ..Default::default()
+        };
+        let bar_rect = egui::Rect::from_min_max(
+            egui::pos2(ui.max_rect().left(), ui.max_rect().bottom() - 62.0),
+            ui.max_rect().right_bottom(),
+        );
+        let content_height = (bar_rect.top() - ui.cursor().top() - 8.0).max(120.0);
+        egui::ScrollArea::vertical()
+            .max_height(content_height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                section_title(ui, "Ergebnis", "Zusammenfassung des Laufs.");
+                if let Some(error) = &self.run_error {
+                    banner(ui, error, BAD);
+                    ui.add_space(12.0);
                 }
-                ui.add_space(8.0);
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Journal: {} gesamt · {} offen · {} geschrieben · {} verifiziert · {} übersprungen · {} Fehler",
-                        report.total,
-                        report.pending,
-                        report.done,
-                        report.verified,
-                        report.skipped,
-                        report.failed
-                    ))
-                    .size(12.0)
-                    .color(MUTED),
-                );
+                if let Some(report) = &self.report {
+                    card(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            stat(ui, "Geschrieben", &report.outcome.written.to_string());
+                            stat(ui, "Verifiziert", &report.outcome.verified.to_string());
+                            stat(ui, "Übersprungen", &report.outcome.skipped.to_string());
+                            stat(ui, "Fehler", &report.outcome.failed.to_string());
+                            stat(ui, "Daten", &format_bytes(report.outcome.bytes));
+                        });
+                        if report.failed > 0 || report.pending > 0 {
+                            ui.add_space(8.0);
+                            banner(
+                                ui,
+                                "Der Lauf bleibt offen. Beim nächsten Start werden nur offene und fehlerhafte Elemente erneut versucht.",
+                                WARN,
+                            );
+                        }
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Journal: {} gesamt · {} offen · {} geschrieben · {} verifiziert · {} übersprungen · {} Fehler",
+                                report.total,
+                                report.pending,
+                                report.done,
+                                report.verified,
+                                report.skipped,
+                                report.failed
+                            ))
+                            .size(12.0)
+                            .color(MUTED),
+                        );
+                    });
+                    if !report.failures.is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new("Fehler").strong().color(BAD));
+                        egui::ScrollArea::vertical()
+                            .max_height(160.0)
+                            .show(ui, |ui| {
+                                for (source, code, detail) in report.failures.iter().take(100) {
+                                    ui.label(format!("{source}: {code} {detail}"));
+                                }
+                            });
+                    }
+                    if !report.outcome.warnings.is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new("Hinweise").strong().color(WARN));
+                        egui::ScrollArea::vertical()
+                            .max_height(140.0)
+                            .show(ui, |ui| {
+                                for warning in report.outcome.warnings.iter().take(100) {
+                                    ui.label(egui::RichText::new(warning).size(11.0).color(MUTED));
+                                }
+                            });
+                    }
+                    ui.add_space(10.0);
+                    if ui.button("Datenordner öffnen").clicked() {
+                        open_folder(&report.journal_path);
+                    }
+                }
             });
-            if !report.failures.is_empty() {
-                ui.add_space(10.0);
-                ui.label(egui::RichText::new("Fehler").strong().color(BAD));
-                egui::ScrollArea::vertical()
-                    .max_height(160.0)
-                    .show(ui, |ui| {
-                        for (source, code, detail) in report.failures.iter().take(100) {
-                            ui.label(format!("{source}: {code} {detail}"));
-                        }
-                    });
-            }
-            if !report.outcome.warnings.is_empty() {
-                ui.add_space(10.0);
-                ui.label(egui::RichText::new("Hinweise").strong().color(WARN));
-                egui::ScrollArea::vertical()
-                    .max_height(140.0)
-                    .show(ui, |ui| {
-                        for warning in report.outcome.warnings.iter().take(100) {
-                            ui.label(egui::RichText::new(warning).size(11.0).color(MUTED));
-                        }
-                    });
-            }
-            ui.add_space(10.0);
-            if ui.button("Datenordner öffnen").clicked() {
-                open_folder(&report.journal_path);
-            }
-        }
 
-        ui.add_space(16.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Neue Migration").clicked() {
-                self.screen = Screen::Source;
-                self.report = None;
-                self.run_error = None;
-                self.log.clear();
-                self.progress_done = 0;
-            }
-            if ui.button("Zur Ordnerauswahl").clicked() {
-                self.screen = Screen::Folders;
-            }
+        let mut bar_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("report_nav_bar")
+                .max_rect(bar_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        egui::Frame::NONE.show(&mut bar_ui, |ui| {
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let new = ui.button("Neue Migration");
+                self.layout.report_new = Some(new.rect);
+                if new.clicked() {
+                    self.screen = Screen::Source;
+                    self.report = None;
+                    self.run_error = None;
+                    self.log.clear();
+                    self.progress_done = 0;
+                }
+                let folders = ui.button("Zur Ordnerauswahl");
+                self.layout.report_folders = Some(folders.rect);
+                if folders.clicked() {
+                    self.screen = Screen::Folders;
+                }
+            });
         });
     }
 }
@@ -1220,10 +1320,14 @@ fn steps(ui: &mut egui::Ui, current: Screen) {
     });
 }
 
-fn folder_node(ui: &mut egui::Ui, node: &mut SelectNode) {
+fn folder_node(ui: &mut egui::Ui, node: &mut SelectNode, first_checkbox: &mut Option<egui::Rect>) {
     ui.horizontal(|ui| {
         let mut selected = node.selected;
-        if ui.checkbox(&mut selected, "").changed() {
+        let checkbox = ui.checkbox(&mut selected, "");
+        if first_checkbox.is_none() {
+            *first_checkbox = Some(checkbox.rect);
+        }
+        if checkbox.changed() {
             node.set_selected(selected);
         }
         ui.label(egui::RichText::new(&node.name).size(13.5).strong());
@@ -1243,7 +1347,7 @@ fn folder_node(ui: &mut egui::Ui, node: &mut SelectNode) {
     if !node.children.is_empty() {
         ui.indent(&node.path, |ui| {
             for child in &mut node.children {
-                folder_node(ui, child);
+                folder_node(ui, child, first_checkbox);
             }
         });
     }
@@ -1324,12 +1428,73 @@ mod tests {
     }
 
     #[test]
+    fn start_with_invalid_target_shows_report_error_instead_of_staying() {
+        let mut app = test_app();
+        app.screen = Screen::Review;
+        app.report = Some(RunReport {
+            outcome: RunOutcome::default(),
+            total: 3,
+            pending: 0,
+            done: 3,
+            verified: 3,
+            skipped: 0,
+            failed: 0,
+            failures: Vec::new(),
+            journal_path: std::env::temp_dir().join("stale-report.sqlite3"),
+        });
+        app.log.push("alter Lauf".to_string());
+        let ctx = egui::Context::default();
+        theme::configure(&ctx);
+        app.start_run(&ctx);
+        assert_eq!(app.screen, Screen::Report);
+        assert!(app.run_error.is_some(), "Startfehler muss gemeldet werden");
+        assert!(app.rx.is_none(), "Es darf kein Lauf gestartet worden sein");
+        assert!(
+            app.report.is_none(),
+            "Ein neuer Startfehler darf den alten Erfolgsbericht nicht stehen lassen"
+        );
+        assert!(
+            app.log.is_empty(),
+            "Altes Laufprotokoll muss geleert werden"
+        );
+    }
+
+    #[test]
+    fn successful_worker_result_switches_to_report_without_error() {
+        let mut app = test_app();
+        let (tx, rx) = mpsc::channel();
+        app.rx = Some(rx);
+        app.running = true;
+        tx.send(Msg::Done(Ok(RunReport {
+            outcome: RunOutcome::default(),
+            total: 2,
+            pending: 0,
+            done: 2,
+            verified: 2,
+            skipped: 0,
+            failed: 0,
+            failures: Vec::new(),
+            journal_path: std::env::temp_dir().join("p2m-success-test.sqlite3"),
+        })))
+        .expect("Ergebnis senden");
+
+        app.poll();
+        assert_eq!(app.screen, Screen::Report);
+        assert!(!app.running);
+        assert!(app.report.is_some(), "Erfolgsbericht fehlt");
+        assert!(app.run_error.is_none(), "Erfolg darf keinen Fehler setzen");
+    }
+
+    #[test]
     fn dark_theme_keeps_strong_text_light() {
         let ctx = egui::Context::default();
         theme::configure(&ctx);
-        let style = ctx.style_of(egui::Theme::Dark);
-        assert_eq!(style.visuals.strong_text_color(), TEXT);
-        assert_eq!(style.visuals.text_color(), TEXT);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let style = ctx.style_of(theme);
+            assert_eq!(style.visuals.strong_text_color(), TEXT);
+            assert_eq!(style.visuals.text_color(), TEXT);
+            assert_eq!(style.visuals.weak_text_color(), MUTED);
+        }
     }
 
     fn test_app() -> App {
@@ -1369,20 +1534,18 @@ mod tests {
 
     const TEST_SIZE: egui::Vec2 = egui::vec2(1040.0, 760.0);
 
-    fn run_frame(app: &mut App, events: Vec<egui::Event>) -> LayoutProbe {
-        let ctx = egui::Context::default();
-        theme::configure(&ctx);
-        ctx.set_fonts(egui::FontDefinitions::empty());
-        run_frame_with(&ctx, app, events)
-    }
-
-    fn run_frame_with(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> LayoutProbe {
+    fn run_frame_with_size(
+        ctx: &egui::Context,
+        app: &mut App,
+        events: Vec<egui::Event>,
+        size: egui::Vec2,
+    ) -> LayoutProbe {
         let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, TEST_SIZE)),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             events,
             ..Default::default()
         };
-        let output = ctx.run_ui(raw, |ui| app.draw_screen(ui));
+        let output = ctx.run_ui(raw, |ui| app.draw(ui));
         output.drop_without_applying_deltas();
         app.layout.clone()
     }
@@ -1390,28 +1553,42 @@ mod tests {
     struct Harness {
         ctx: egui::Context,
         app: App,
+        size: egui::Vec2,
     }
 
     impl Harness {
         fn new(app: App) -> Self {
+            Self::with_size(app, TEST_SIZE)
+        }
+
+        fn with_size(app: App, size: egui::Vec2) -> Self {
             let ctx = egui::Context::default();
             theme::configure(&ctx);
-            ctx.set_fonts(egui::FontDefinitions::empty());
-            Self { ctx, app }
+            ctx.set_fonts(egui::FontDefinitions::default());
+            Self { ctx, app, size }
         }
 
         fn frame(&mut self) -> LayoutProbe {
-            run_frame_with(&self.ctx, &mut self.app, Vec::new())
+            run_frame_with_size(&self.ctx, &mut self.app, Vec::new(), self.size)
+        }
+
+        fn frame_output(&mut self) -> egui::FullOutput {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
+                ..Default::default()
+            };
+            self.ctx.run_ui(raw, |ui| self.app.draw(ui))
         }
 
         fn click(&mut self, rect: egui::Rect) {
             let pos = rect.center();
-            run_frame_with(
+            run_frame_with_size(
                 &self.ctx,
                 &mut self.app,
                 vec![egui::Event::PointerMoved(pos)],
+                self.size,
             );
-            run_frame_with(
+            run_frame_with_size(
                 &self.ctx,
                 &mut self.app,
                 vec![egui::Event::PointerButton {
@@ -1420,8 +1597,9 @@ mod tests {
                     pressed: true,
                     modifiers: egui::Modifiers::default(),
                 }],
+                self.size,
             );
-            run_frame_with(
+            run_frame_with_size(
                 &self.ctx,
                 &mut self.app,
                 vec![egui::Event::PointerButton {
@@ -1430,6 +1608,7 @@ mod tests {
                     pressed: false,
                     modifiers: egui::Modifiers::default(),
                 }],
+                self.size,
             );
         }
     }
@@ -1444,8 +1623,164 @@ mod tests {
         );
     }
 
+    fn composed_over(
+        foreground: egui::Color32,
+        opacity: f32,
+        background: egui::Color32,
+    ) -> egui::Color32 {
+        let alpha = (f32::from(foreground.a()) / 255.0 * opacity).clamp(0.0, 1.0);
+        let mix =
+            |fg: u8, bg: u8| (f32::from(fg) * alpha + f32::from(bg) * (1.0 - alpha)).round() as u8;
+        egui::Color32::from_rgb(
+            mix(foreground.r(), background.r()),
+            mix(foreground.g(), background.g()),
+            mix(foreground.b(), background.b()),
+        )
+    }
+
+    fn collect_painted_text(shape: &egui::Shape, out: &mut Vec<(String, egui::Color32, f32)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                let fallback = text.override_text_color.unwrap_or(text.fallback_color);
+                for section in &text.galley.job.sections {
+                    let color = if text.override_text_color.is_some()
+                        || section.format.color == egui::Color32::PLACEHOLDER
+                    {
+                        fallback
+                    } else {
+                        section.format.color
+                    };
+                    out.push((text.galley.job.text.clone(), color, text.opacity_factor));
+                }
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_painted_text(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn assert_painted_text_is_light(output: &egui::FullOutput, screen: &str) {
+        let mut painted = Vec::new();
+        for clipped in &output.shapes {
+            collect_painted_text(&clipped.shape, &mut painted);
+        }
+        assert!(
+            !painted.is_empty(),
+            "{screen}: kein gezeichneter Text gefunden; der Kontrasttest wäre leer"
+        );
+        for (text, color, opacity) in painted {
+            let painted_color = composed_over(color, opacity, CARD);
+            let ratio = theme::contrast_ratio(painted_color, CARD);
+            assert!(
+                ratio >= 4.5,
+                "{screen}: Text {text:?} wird mit {painted_color:?} gezeichnet; Kontrast auf CARD ist nur {ratio:.2}:1"
+            );
+        }
+    }
+
     #[test]
-    fn headless_pst_load_select_folders_and_build_plan() {
+    fn disabled_and_empty_states_keep_readable_text() {
+        let mut app = test_app();
+        app.screen = Screen::Source;
+        let mut ui = Harness::new(app);
+        ui.ctx.set_fonts(egui::FontDefinitions::default());
+        let empty_source = ui.frame_output();
+        assert_painted_text_is_light(&empty_source, "Quelle ohne Datei");
+        empty_source.drop_without_applying_deltas();
+
+        let mut app = test_app();
+        app.screen = Screen::Target;
+        let mut ui = Harness::new(app);
+        ui.ctx.set_fonts(egui::FontDefinitions::default());
+        let invalid_target = ui.frame_output();
+        assert_painted_text_is_light(&invalid_target, "Ziel ohne Eingaben");
+        invalid_target.drop_without_applying_deltas();
+
+        let mut app = test_app();
+        app.screen = Screen::Review;
+        app.plan_total = 0;
+        let mut ui = Harness::new(app);
+        ui.ctx.set_fonts(egui::FontDefinitions::default());
+        let empty_review = ui.frame_output();
+        assert_painted_text_is_light(&empty_review, "Prüfen ohne Plan");
+        empty_review.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn every_painted_ui_text_has_light_contrast() {
+        let fixture = include_bytes!("../tests/fixtures/migration-sample.pst");
+        let dir = tempfile::tempdir().expect("temporäres Verzeichnis");
+        let path = dir.path().join("migration-sample.pst");
+        std::fs::write(&path, fixture).expect("PST-Fixture schreiben");
+
+        let mut app = test_app();
+        app.screen = Screen::Source;
+        app.load_source(path);
+        app.data_dir = Some(dir.path().to_path_buf());
+        let mut ui = Harness::new(app);
+        // Use the real bundled fonts here: the text colour test must inspect
+        // the same galleys the desktop build paints.
+        ui.ctx.set_fonts(egui::FontDefinitions::default());
+
+        let source = ui.frame_output();
+        assert_painted_text_is_light(&source, "Quelle");
+        source.drop_without_applying_deltas();
+
+        ui.app.screen = Screen::Folders;
+        for node in &mut ui.app.nodes {
+            node.set_selected(true);
+        }
+        let folders = ui.frame_output();
+        assert_painted_text_is_light(&folders, "Ordner");
+        folders.drop_without_applying_deltas();
+
+        ui.app.target.host = "mail.example.de".to_string();
+        ui.app.target.user = "benutzer@example.de".to_string();
+        ui.app.target.password = "app-passwort".to_string();
+        assert!(ui.app.go_to_target());
+        let target = ui.frame_output();
+        assert_painted_text_is_light(&target, "Ziel");
+        target.drop_without_applying_deltas();
+
+        assert!(ui.app.review_plan());
+        let review = ui.frame_output();
+        assert_painted_text_is_light(&review, "Prüfen");
+        review.drop_without_applying_deltas();
+
+        ui.app.screen = Screen::Running;
+        ui.app.running = true;
+        ui.app.progress_done = 1;
+        ui.app.progress_total = 3;
+        ui.app.current_target = "INBOX".to_string();
+        ui.app.log.push("Start: INBOX · 3 Elemente".to_string());
+        let running = ui.frame_output();
+        assert_painted_text_is_light(&running, "Import");
+        running.drop_without_applying_deltas();
+
+        ui.app.running = false;
+        ui.app.screen = Screen::Report;
+        ui.app.run_error = Some("IMAP: Verbindung fehlgeschlagen".to_string());
+        ui.app.report = Some(RunReport {
+            outcome: RunOutcome::default(),
+            total: 0,
+            pending: 0,
+            done: 0,
+            verified: 0,
+            skipped: 0,
+            failed: 0,
+            failures: Vec::new(),
+            journal_path: dir.path().join("journal.sqlite3"),
+        });
+        let report = ui.frame_output();
+        assert_painted_text_is_light(&report, "Ergebnis");
+        report.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn headless_pst_load_select_folders_start_and_report_error() {
         let fixture = include_bytes!("../tests/fixtures/migration-sample.pst");
         let dir = tempfile::tempdir().expect("temporäres Verzeichnis");
         let path = dir.path().join("migration-sample.pst");
@@ -1471,9 +1806,33 @@ mod tests {
         ui.click(source_layout.source_next.expect("Weiter-Button"));
         assert_eq!(ui.app.screen, Screen::Folders);
 
-        for node in &mut ui.app.nodes {
-            node.set_selected(true);
-        }
+        let initial_layout = ui.frame();
+        let checkbox = initial_layout.folder_checkbox.expect("Ordner-Checkbox");
+        let selected_before = ui
+            .app
+            .nodes
+            .iter()
+            .map(SelectNode::selected_count)
+            .sum::<usize>();
+        ui.click(checkbox);
+        let selected_after = ui
+            .app
+            .nodes
+            .iter()
+            .map(SelectNode::selected_count)
+            .sum::<usize>();
+        assert_ne!(
+            selected_before, selected_after,
+            "Ein Klick auf die Ordner-Checkbox muss die Auswahl ändern"
+        );
+        assert_eq!(ui.app.screen, Screen::Folders);
+
+        let selection_layout = ui.frame();
+        ui.click(selection_layout.folders_select_all.expect("Alle auswählen"));
+        assert!(
+            ui.app.nodes.iter().all(|node| node.selected_count() > 0),
+            "Alle auswählen muss den Ordnerbaum markieren"
+        );
         let folders_layout = ui.frame();
         assert_visible(
             folders_layout.root.expect("Ordnerbereich"),
@@ -1544,10 +1903,154 @@ mod tests {
             "Planwarnungen: {:?}",
             ui.app.warnings
         );
+
+        let review_layout = ui.frame();
+        assert_visible(
+            review_layout.root.expect("Prüfbereich"),
+            review_layout.review_start.expect("Migration starten"),
+            "Migration starten",
+        );
+
+        // The unreachable loopback target makes the worker fail fast. The UI
+        // must leave Running and show the error instead of staying stuck.
+        ui.app.target.host = "127.0.0.1".to_string();
+        ui.app.target.port = "1".to_string();
+        ui.app.target.tls = false;
+        ui.app.data_dir = Some(dir.path().to_path_buf());
+        ui.click(review_layout.review_start.expect("Migration starten"));
+        assert_eq!(ui.app.screen, Screen::Running);
+        assert!(ui.app.rx.is_some(), "Der Lauf muss einen Kanal haben");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while ui.app.screen == Screen::Running && std::time::Instant::now() < deadline {
+            // Use the real App::draw path: it is what polls the worker channel
+            // and requests repaints in the desktop build.
+            ui.frame();
+            if ui.app.screen == Screen::Running {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        assert_eq!(
+            ui.app.screen,
+            Screen::Report,
+            "Der Lauf darf nach einem Verbindungsfehler nicht in Running hängen"
+        );
+        let error = ui
+            .app
+            .run_error
+            .as_deref()
+            .expect("Ein Startfehler muss sichtbar gemeldet werden")
+            .to_string();
+        assert!(!error.is_empty(), "Die Fehlermeldung darf nicht leer sein");
+        assert!(
+            error.to_ascii_lowercase().contains("imap")
+                || error.to_ascii_lowercase().contains("verbind")
+                || error.contains("Verbindung")
+                || error.contains("Netzwerk"),
+            "Fehlermeldung nennt die Verbindung nicht: {error}"
+        );
+
+        let report = ui.frame_output();
+        let mut painted = Vec::new();
+        for clipped in &report.shapes {
+            collect_painted_text(&clipped.shape, &mut painted);
+        }
+        assert!(
+            painted.iter().any(|(text, _, _)| text.contains(&error)),
+            "Die Fehlermeldung wird im Ergebnisbildschirm nicht gezeichnet: {error:?}"
+        );
+        report.drop_without_applying_deltas();
     }
 
     #[test]
-    fn long_folder_list_keeps_navigation_visible() {
+    fn target_actions_stay_visible_at_minimum_window_size() {
+        let mut app = test_app();
+        app.screen = Screen::Target;
+        app.target.host = "mail.example.de".to_string();
+        app.target.user = "benutzer@example.de".to_string();
+        app.target.password = "app-passwort".to_string();
+        let mut ui = Harness::with_size(app, egui::vec2(860.0, 620.0));
+        let layout = ui.frame();
+        let root = layout.root.expect("Zielbereich");
+        assert_visible(
+            root,
+            layout.target_plan.expect("Plan prüfen"),
+            "Plan prüfen",
+        );
+        assert_visible(root, layout.target_back.expect("Zurück"), "Zurück");
+    }
+
+    #[test]
+    fn report_actions_stay_visible_at_minimum_window_size() {
+        let mut app = test_app();
+        app.screen = Screen::Report;
+        app.run_error =
+            Some("Ein längerer Fehlertext, der im Ergebnis sichtbar bleiben muss.".to_string());
+        app.report = Some(RunReport {
+            outcome: RunOutcome::default(),
+            total: 100,
+            pending: 10,
+            done: 80,
+            verified: 70,
+            skipped: 10,
+            failed: 10,
+            failures: (0..100)
+                .map(|index| {
+                    (
+                        format!("Element-{index}"),
+                        "IMAP".to_string(),
+                        "Fehler".to_string(),
+                    )
+                })
+                .collect(),
+            journal_path: std::env::temp_dir().join("report-action.sqlite3"),
+        });
+        let mut ui = Harness::with_size(app, egui::vec2(860.0, 620.0));
+        let layout = ui.frame();
+        let root = layout.root.expect("Ergebnisbereich");
+        assert_visible(
+            root,
+            layout.report_new.expect("Neue Migration"),
+            "Neue Migration",
+        );
+        assert_visible(
+            root,
+            layout.report_folders.expect("Zur Ordnerauswahl"),
+            "Zur Ordnerauswahl",
+        );
+    }
+
+    #[test]
+    fn review_action_stays_visible_at_minimum_window_size() {
+        let fixture = include_bytes!("../tests/fixtures/migration-sample.pst");
+        let dir = tempfile::tempdir().expect("temporäres Verzeichnis");
+        let path = dir.path().join("migration-sample.pst");
+        std::fs::write(&path, fixture).expect("PST-Fixture schreiben");
+
+        let mut app = test_app();
+        app.screen = Screen::Source;
+        app.load_source(path);
+        app.target.host = "mail.example.de".to_string();
+        app.target.user = "benutzer@example.de".to_string();
+        app.target.password = "app-passwort".to_string();
+        assert!(app.go_to_target());
+        assert!(app.review_plan());
+        app.warnings = (0..10)
+            .map(|index| format!("Warnung {index} mit einer längeren Erklärung"))
+            .collect();
+        app.run_error =
+            Some("Ein längerer Fehlertext, der im Prüfschritt sichtbar bleiben muss.".to_string());
+
+        let mut ui = Harness::with_size(app, egui::vec2(860.0, 620.0));
+        let layout = ui.frame();
+        assert_visible(
+            layout.root.expect("Prüfbereich"),
+            layout.review_start.expect("Migration starten"),
+            "Migration starten bei minimaler Fenstergröße",
+        );
+    }
+
+    fn long_folder_app() -> App {
         let mut app = test_app();
         app.nodes = (0..120)
             .map(|index| SelectNode {
@@ -1560,28 +2063,36 @@ mod tests {
                 children: Vec::new(),
             })
             .collect();
-        let layout = run_frame(&mut app, Vec::new());
-        let root = layout.root.expect("Ordnerbereich");
-        let nav = layout.folders_nav.expect("Ordner-Navigation");
-        let list = layout.folder_list.expect("Ordnerliste");
-        assert_visible(
-            root,
-            layout.folders_next.expect("Weiter-Button"),
-            "Weiter-Button",
-        );
-        assert_visible(
-            root,
-            layout.folders_back.expect("Zurück-Button"),
-            "Zurück-Button",
-        );
-        assert!(
-            nav.top() < root.bottom(),
-            "Ordner-Navigation ist nicht sichtbar"
-        );
-        assert!(
-            list.bottom() <= nav.top() + 0.5,
-            "Lange Ordnerliste verdeckt die Navigation: {list:?} / {nav:?}"
-        );
+        app
+    }
+
+    #[test]
+    fn long_folder_list_keeps_navigation_visible() {
+        for size in [TEST_SIZE, egui::vec2(860.0, 620.0)] {
+            let mut ui = Harness::with_size(long_folder_app(), size);
+            let layout = ui.frame();
+            let root = layout.root.expect("Ordnerbereich");
+            let nav = layout.folders_nav.expect("Ordner-Navigation");
+            let list = layout.folder_list.expect("Ordnerliste");
+            assert_visible(
+                root,
+                layout.folders_next.expect("Weiter-Button"),
+                "Weiter-Button",
+            );
+            assert_visible(
+                root,
+                layout.folders_back.expect("Zurück-Button"),
+                "Zurück-Button",
+            );
+            assert!(
+                nav.top() < root.bottom(),
+                "Ordner-Navigation ist nicht sichtbar"
+            );
+            assert!(
+                list.bottom() <= nav.top() + 0.5,
+                "Lange Ordnerliste verdeckt die Navigation bei {size:?}: {list:?} / {nav:?}"
+            );
+        }
     }
 }
 

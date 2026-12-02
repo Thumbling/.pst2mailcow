@@ -46,7 +46,8 @@ pub(crate) fn configure(ctx: &egui::Context) {
     visuals.warn_fg_color = WARN;
     visuals.error_fg_color = BAD;
     visuals.selection.bg_fill = ACCENT;
-    // Selected text and the progress percentage are painted on top of ACCENT.
+    // Selected text is painted on top of ACCENT, so it needs the dark
+    // foreground rather than the normal light text colour.
     visuals.selection.stroke = egui::Stroke::new(1.0, ON_ACCENT);
 
     let noninteractive = &mut visuals.widgets.noninteractive;
@@ -85,11 +86,13 @@ pub(crate) fn configure(ctx: &egui::Context) {
 
     // Never follow the Windows light theme: the custom palette is always dark.
     ctx.set_theme(egui::ThemePreference::Dark);
-    ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
-    ctx.set_visuals_of(egui::Theme::Light, visuals.clone());
-    ctx.set_visuals(visuals);
 
     ctx.all_styles_mut(|style| {
+        // eframe can swap or restore a style after startup (for example when
+        // the operating system theme changes). Pin the complete visuals to
+        // both theme slots so no inherited light-mode widget can paint dark
+        // text on our dark palette.
+        style.visuals = visuals.clone();
         style.spacing.item_spacing = egui::vec2(10.0, 9.0);
         style.spacing.button_padding = egui::vec2(14.0, 8.0);
         style.spacing.interact_size.y = 30.0;
