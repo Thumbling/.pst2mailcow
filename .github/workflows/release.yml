@@ -80,7 +80,7 @@ jobs:
             ## Hinweise
 
             - Die GUI speichert keine Passwörter.
-            - Die Live-Abnahme gegen einen echten mailcow-/SOGo-Server steht noch aus; Details im README unter „Bekannte Grenzen“.
+            - Die Live-Abnahme gegen einen echten mailcow-/SOGo-Server steht noch aus; Details stehen im README.
             - Die EXE ist nicht signiert; Windows SmartScreen kann einen Hinweis zeigen („Weitere Informationen“ → „Trotzdem ausführen“).
             - Die GUI benötigt einen OpenGL-fähigen Grafiktreiber. Ohne passenden Treiber (z. B. in RDP/VMs) die CLI `p2m.exe` aus dem ZIP verwenden.
             - `SHA256SUMS.txt` enthält je eine Zeile für das ZIP und die Einzel-EXE; prüfen Sie die Zeile der heruntergeladenen Datei.

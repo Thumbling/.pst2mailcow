@@ -1021,10 +1021,11 @@ impl App {
                         stat(ui, "Daten", &format_bytes(self.plan_bytes));
                     });
                     ui.add_space(8.0);
+                    let account = account_label(&self.target.user, &self.target.host);
                     ui.label(
                         egui::RichText::new(format!(
-                            "Ziel: {}@{} · {}",
-                            self.target.user, self.target.host, self.target.calendar_url
+                            "Ziel: {} · {}",
+                            account, self.target.calendar_url
                         ))
                         .size(12.0)
                         .color(MUTED),
@@ -1387,6 +1388,14 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+fn account_label(user: &str, host: &str) -> String {
+    if user.contains('@') {
+        user.to_string()
+    } else {
+        format!("{user}@{host}")
+    }
+}
+
 fn hash_source(path: &Path) -> Result<String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
@@ -1425,6 +1434,18 @@ mod tests {
             "https://mail.example.de/SOGo/dav/benutzer@example.de/Contacts/personal/"
         );
         assert!(target.validate().is_empty());
+    }
+
+    #[test]
+    fn review_account_label_does_not_duplicate_host_for_email_users() {
+        assert_eq!(
+            account_label("benutzer@example.de", "mail.example.de"),
+            "benutzer@example.de"
+        );
+        assert_eq!(
+            account_label("benutzer", "mail.example.de"),
+            "benutzer@mail.example.de"
+        );
     }
 
     #[test]

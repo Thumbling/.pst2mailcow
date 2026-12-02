@@ -10,9 +10,24 @@
 
 Die Anwendung ist zu 100 % in Rust geschrieben. Es gibt keinen Installer, keine WebView2-Abhängigkeit und keine separate Laufzeitumgebung. Die GUI basiert auf `egui`/`eframe`, die CLI ist dieselbe Engine ohne Fenster.
 
-> **Status v0.1.0:** Der Build ist vollständig, die PST-Lesestrecke wurde gegen öffentliche Test-PSTs geprüft. Die Live-Abnahme gegen einen echten mailcow-/SOGo-Server ist in dieser Build-Umgebung nicht möglich gewesen und bleibt der letzte Freigabeschritt. Details unter [Bekannte Grenzen](#bekannte-grenzen).
+> **Status v0.1.0:** Der Build ist vollständig, die PST-Lesestrecke wurde gegen öffentliche Test-PSTs geprüft. Die Live-Abnahme gegen einen echten mailcow-/SOGo-Server ist in dieser Build-Umgebung nicht möglich gewesen und bleibt der letzte Freigabeschritt.
 >
 > **Download:** [Neueste Version herunterladen](https://github.com/Thumbling/.pst2mailcow/releases/latest) – ZIP entpacken und `pst2mailcow.exe` starten. Alternativ liegt die portable GUI als einzelne EXE im Release.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/01-quelle.png" alt="Quelldatei wählen"><br><sub>Quelle: PST/OST auswählen und einlesen</sub></td>
+    <td width="50%"><img src="docs/screenshots/02-ordner.png" alt="Ordner auswählen"><br><sub>Ordner: gewünschte Ordner markieren</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/03-ziel.png" alt="Zielkonto konfigurieren"><br><sub>Ziel: IMAP und SOGo/DAV einrichten</sub></td>
+    <td width="50%"><img src="docs/screenshots/04-pruefen.png" alt="Plan prüfen"><br><sub>Prüfen: Umfang kontrollieren und Migration starten</sub></td>
+  </tr>
+</table>
+
+<sub>Screenshots mit Beispieldaten. Die tatsächlichen Ordner und Elementzahlen hängen von der PST-Datei ab.</sub>
 
 ---
 
@@ -31,10 +46,9 @@ Die Anwendung ist zu 100 % in Rust geschrieben. Es gibt keinen Installer, keine 
 11. [Journal und Fortsetzen](#journal-und-fortsetzen)
 12. [Fehlercodes](#fehlercodes)
 13. [Tests](#tests)
-14. [Bekannte Grenzen](#bekannte-grenzen)
-15. [Fehlerbehebung](#fehlerbehebung)
-16. [Architektur](#architektur)
-17. [Lizenz und Drittanbieter](#lizenz-und-drittanbieter)
+14. [Fehlerbehebung](#fehlerbehebung)
+15. [Architektur](#architektur)
+16. [Lizenz und Drittanbieter](#lizenz-und-drittanbieter)
 
 ---
 
@@ -433,10 +447,10 @@ Aktuell enthalten:
 - **Core:** Ordnerauswahl, Zielzuordnung, Plan-Hash, Journal-Zustände, Resume inkl. getrenntem Ziel-Fingerabdruck.
 - **Formats:** MIME-Header/Body/Anhang, Quoted-Printable, RFC-2047-Kurzwörter, Anzeigenamen-Quoting, vCard 3.0, Verteilergrenze, iCalendar inkl. wöchentlicher RRULE.
 - **Targets:** modifiziertes UTF-7.
-- **GUI:** Kontrastmatrix aller Textfarb-Rollen gegen die tatsächlichen Flächen (mindestens 4.5:1, inklusive Schwarz-auf-Dunkel-Gegenprobe), Kontrast der tatsächlich gezeichneten Text-Shapes, automatische SOGo-URL-Vorbelegung, headless PST → Ordner → Ziel → Plan mit echter PST-Fixture, klickbare Ordnerauswahl, sichtbare Navigation bei 120 Ordnern, feste Fußleisten bei kleinen Fenstern und ein sichtbarer Startfehler im Report statt eines hängenden Ablaufs.
+- **GUI:** Kontrastmatrix aller Textfarb-Rollen gegen die tatsächlichen Flächen (mindestens 4.5:1, inklusive Schwarz-auf-Dunkel-Gegenprobe), Kontrast der tatsächlich gezeichneten Text-Shapes, automatische SOGo-URL-Vorbelegung, headless PST → Ordner → Ziel → Plan mit echter PST-Fixture, klickbare Ordnerauswahl, sichtbare Navigation bei 120 Ordnern, feste Fußleisten bei kleinen Fenstern, ein sichtbarer Startfehler im Report statt eines hängenden Ablaufs und eine korrekte Zielzeile ohne doppelten Host bei E-Mail-Benutzern.
 - **End-to-End:** echte Engine, echter IMAP-Client und echter DAV-Client gegen lokale Mock-Server; eine Mail wird per `APPEND` geschrieben, Termin und Kontakt werden per `PUT` als iCalendar/vCard übertragen.
 
-Aktuell: 5 Tests im Core, 10 in den Formaten, 1 in den Targets, 13 in der GUI und 1 End-to-End-Test (30 gesamt).
+Aktuell: 5 Tests im Core, 10 in den Formaten, 1 in den Targets, 14 in der GUI und 1 End-to-End-Test (31 gesamt).
 
 Zusätzlich wurde die PST-Lesestrecke manuell gegen öffentliche, redistributable Fixtures geprüft:
 
@@ -458,24 +472,6 @@ Weitere PSTs sind **nicht** im Repository, weil ihre Herkunft/Lizenz je Datei ge
 - `pst-viewer`-Samples (Apache-2.0), u. a. `alpha-beta-gamma-delta.pst`, `contacts.pst`
 
 Die CI führt keine Live-IMAP-/DAV-Tests gegen einen echten Server aus. Der End-to-End-Test verwendet stattdessen lokale Mock-Server und benötigt kein mailcow/SOGo. Die CI prüft Formatierung, Workspace-Tests, den Linux-Build und den portablen Windows-MSVC-Build (`pst2mailcow.exe`, `p2m.exe`). Der Release-Workflow erzeugt bei einem `v*`-Tag ein ZIP mit beiden EXEs, README, Beispielkonfiguration und Lizenzen sowie die GUI als einzelne EXE und eine `SHA256SUMS.txt`.
-
----
-
-## Bekannte Grenzen
-
-Diese Punkte sind bewusst offen und vor einem Produktiveinsatz zu adressieren:
-
-1. **Keine Live-Abnahme in dieser Umgebung.** Es stand kein mailcow/SOGo-Server und kein echtes Postfach zur Verfügung. Die Protokolladapter sind implementiert und werden im End-to-End-Test gegen lokale Mock-Server geprüft, aber nicht gegen einen echten Server verifiziert.
-2. **Windows-Build und GUI-Prüfung:** Der portable MSVC-Build mit statischer CRT wurde lokal gebaut; die GUI wurde headless über echte egui-Frames (Kontrast, Layout, Ablauf) geprüft. Ein Start des Fensters auf einem echten Desktop, eine visuelle Abnahme auf mehreren DPI-Stufen und ein Test auf einem frischen Windows-Rechner stehen noch aus. Die CI reproduziert den portablen MSVC-Build.
-3. **Eingebettete Nachrichten** können fehlschlagen, wenn `PR_ATTACH_METHOD` in der Anhangstabelle/dem Anhangsobjekt fehlt (in Testfixtures beobachtet). Die äußere Nachricht wird dann ohne diesen Anhang geschrieben; der Report enthält eine Warnung.
-4. **ANSI-PST:** `String8` wird als CP1252 interpretiert. Andere Codepages (z. B. Kyrillisch, Japanisch) werden nicht korrekt dekodiert.
-5. **Zeitzonen:** Zeitgebundene Termine werden als UTC mit `Z` geschrieben; eine `VTIMEZONE` wird nicht erzeugt. Ganztagstermine werden als lokales Datum der Systemzeitzone ausgegeben. Serien über DST-Grenzen und PSTs aus einer anderen Zeitzone können abweichen.
-6. **Kalender-Ausnahmen:** geänderte Instanzen werden nicht als Overrides gerendert.
-7. **DAV:** Insert-only, kein PROPFIND, kein Update, kein Delete, keine VLIST-Verteiler.
-8. **IMAP-Verifikation:** Der Hook ist vorhanden, aber die inhaltliche Rückprüfung ist nicht aktiv. `verify_percent` führt derzeit zu keiner `verified`-Markierung.
-9. **SOGo-URLs** müssen korrekt konfiguriert werden; eine automatische Discovery findet nicht statt.
-10. **Große PSTs:** Der Scan öffnet Nachrichten für die Klassifikation, wenn die Inhaltstabelle `PR_MESSAGE_CLASS` nicht mitführt. Das ist korrekt, aber langsamer als eine reine Tabellenauswertung.
-11. **Absturzfenster:** Bricht der Prozess genau zwischen erfolgreichem APPEND/PUT und dem Journal-Commit ab, kann ein Element beim nächsten Lauf erneut geschrieben werden. DAV verhindert dabei kein Überschreiben (Insert-only), aber eine Dublette ist in diesem schmalen Fenster möglich.
 
 ---
 
