@@ -6,6 +6,7 @@
 config.local.json
 **/*.pst
 !fixtures/**/*.pst
+!crates/**/tests/fixtures/**/*.pst
 **/*.ost
 .env
 .env.*

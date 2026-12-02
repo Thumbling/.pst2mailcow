@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
+mod theme;
+
 use eframe::egui;
 use p2m_core::config::{AppPaths, RunConfig};
 use p2m_core::domain::{DavConfig, ImapConfig, ProgressEvent, ScanResult, ScannedFolder};
@@ -18,15 +20,7 @@ use p2m_pst::reader::PstReader;
 use p2m_targets::dav::DavTarget;
 use p2m_targets::imap::ImapTarget;
 use sha2::{Digest, Sha256};
-
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(92, 184, 255);
-const BG: egui::Color32 = egui::Color32::from_rgb(16, 18, 22);
-const CARD: egui::Color32 = egui::Color32::from_rgb(26, 29, 35);
-const MUTED: egui::Color32 = egui::Color32::from_rgb(150, 158, 170);
-const TEXT: egui::Color32 = egui::Color32::from_rgb(232, 236, 243);
-const OK: egui::Color32 = egui::Color32::from_rgb(110, 210, 150);
-const WARN: egui::Color32 = egui::Color32::from_rgb(240, 190, 90);
-const BAD: egui::Color32 = egui::Color32::from_rgb(240, 110, 110);
+use theme::{ACCENT, BAD, BG, BORDER, CARD, MUTED, OK, STAT_BG, TEXT, WARN};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -235,6 +229,24 @@ enum Msg {
     Done(Result<RunReport>),
 }
 
+/// Bounds of the interactive elements of the last painted frame. The headless
+/// wizard test uses these instead of guessing screen coordinates.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default)]
+struct LayoutProbe {
+    root: Option<egui::Rect>,
+    source_next: Option<egui::Rect>,
+    folders_nav: Option<egui::Rect>,
+    folders_next: Option<egui::Rect>,
+    folders_back: Option<egui::Rect>,
+    folder_list: Option<egui::Rect>,
+    target_nav: Option<egui::Rect>,
+    target_plan: Option<egui::Rect>,
+    target_back: Option<egui::Rect>,
+    imap_card: Option<egui::Rect>,
+    dav_card: Option<egui::Rect>,
+}
+
 struct App {
     screen: Screen,
     source: Option<PathBuf>,
@@ -259,11 +271,12 @@ struct App {
     report: Option<RunReport>,
     run_error: Option<String>,
     data_dir: Option<PathBuf>,
+    layout: LayoutProbe,
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        configure(&cc.egui_ctx);
+        theme::configure(&cc.egui_ctx);
         let data_dir = AppPaths::resolve(
             std::env::current_exe()
                 .ok()
@@ -294,6 +307,7 @@ impl App {
             report: None,
             run_error: None,
             data_dir,
+            layout: LayoutProbe::default(),
         }
     }
 
@@ -320,6 +334,33 @@ impl App {
                 self.scan_error = Some(format!("{}: {}", error.code.as_str(), error.message));
             }
         }
+    }
+
+    fn go_to_folders(&mut self) -> bool {
+        if self.scan.is_none() {
+            return false;
+        }
+        self.screen = Screen::Folders;
+        true
+    }
+
+    fn go_to_target(&mut self) -> bool {
+        if self.scan.is_none() {
+            return false;
+        }
+        self.target.prepare_defaults();
+        self.recompute_plan();
+        self.screen = Screen::Target;
+        true
+    }
+
+    fn review_plan(&mut self) -> bool {
+        if !self.target.validate().is_empty() {
+            return false;
+        }
+        self.recompute_plan();
+        self.screen = Screen::Review;
+        true
     }
 
     fn selected_paths(&self) -> Vec<String> {
@@ -497,6 +538,12 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(root);
+    }
+}
+
+impl App {
+    fn draw(&mut self, root: &mut egui::Ui) {
         let ctx = root.ctx().clone();
         self.poll();
         if self.running {
@@ -521,7 +568,7 @@ impl eframe::App for App {
                         egui::RichText::new("pst2mailcow")
                             .size(23.0)
                             .strong()
-                            .color(egui::Color32::WHITE),
+                            .color(TEXT),
                     );
                     ui.add_space(8.0);
                     ui.label(
@@ -570,19 +617,27 @@ impl eframe::App for App {
                     .fill(BG)
                     .inner_margin(egui::Margin::symmetric(24, 18)),
             )
-            .show(root, |ui| match self.screen {
-                Screen::Source => self.ui_source(ui),
-                Screen::Folders => self.ui_folders(ui),
-                Screen::Target => self.ui_target(ui),
-                Screen::Review => self.ui_review(ui),
-                Screen::Running => self.ui_running(ui),
-                Screen::Report => self.ui_report(ui),
-            });
+            .show(root, |ui| self.draw_screen(ui));
+    }
+
+    fn draw_screen(&mut self, ui: &mut egui::Ui) {
+        match self.screen {
+            Screen::Source => self.ui_source(ui),
+            Screen::Folders => self.ui_folders(ui),
+            Screen::Target => self.ui_target(ui),
+            Screen::Review => self.ui_review(ui),
+            Screen::Running => self.ui_running(ui),
+            Screen::Report => self.ui_report(ui),
+        }
     }
 }
 
 impl App {
     fn ui_source(&mut self, ui: &mut egui::Ui) {
+        self.layout = LayoutProbe {
+            root: Some(ui.max_rect()),
+            ..Default::default()
+        };
         section_title(
             ui,
             "Quelldatei wählen",
@@ -651,36 +706,50 @@ impl App {
 
         ui.add_space(18.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add_enabled(
-                    self.scan.is_some(),
-                    egui::Button::new("Weiter zu den Ordnern  →"),
-                )
-                .clicked()
-            {
-                self.screen = Screen::Folders;
+            let next = ui.add_enabled(
+                self.scan.is_some(),
+                egui::Button::new("Weiter zu den Ordnern  →"),
+            );
+            self.layout.source_next = Some(next.rect);
+            if next.clicked() {
+                self.go_to_folders();
             }
         });
     }
 
     fn ui_folders(&mut self, ui: &mut egui::Ui) {
-        // Reserve the navigation before the list so it stays visible even when
-        // the window is small or a deep folder tree fills the screen.
-        egui::Panel::bottom("folders_nav")
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Weiter zum Ziel  →").clicked() {
-                        self.target.prepare_defaults();
-                        self.screen = Screen::Target;
-                        self.recompute_plan();
-                    }
-                    if ui.button("← Zurück").clicked() {
-                        self.screen = Screen::Source;
-                    }
-                });
+        self.layout = LayoutProbe {
+            root: Some(ui.max_rect()),
+            ..Default::default()
+        };
+        // A fixed bottom bar that does not depend on panel sizing. It stays
+        // inside the window even when the folder tree is long.
+        let bar_rect = egui::Rect::from_min_max(
+            egui::pos2(ui.max_rect().left(), ui.max_rect().bottom() - 62.0),
+            ui.max_rect().right_bottom(),
+        );
+        let mut bar_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("folders_nav_bar")
+                .max_rect(bar_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        egui::Frame::NONE.show(&mut bar_ui, |ui| {
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let next = ui.button("Weiter zum Ziel  →");
+                self.layout.folders_next = Some(next.rect);
+                if next.clicked() {
+                    self.go_to_target();
+                }
+                let back = ui.button("← Zurück");
+                self.layout.folders_back = Some(back.rect);
+                if back.clicked() {
+                    self.screen = Screen::Source;
+                }
             });
+        });
+        self.layout.folders_nav = Some(bar_rect);
         section_title(
             ui,
             "Ordner auswählen",
@@ -709,8 +778,8 @@ impl App {
             );
         });
         ui.add_space(8.0);
-        let list_height = (ui.available_height() - 40.0).clamp(180.0, 430.0);
-        card(ui, |ui| {
+        let list_height = (bar_rect.top() - ui.cursor().top() - 24.0).clamp(180.0, 430.0);
+        let list = card(ui, |ui| {
             egui::ScrollArea::vertical()
                 .max_height(list_height)
                 .show(ui, |ui| {
@@ -722,63 +791,78 @@ impl App {
                     }
                 });
         });
+        self.layout.folder_list = Some(list.response.rect);
     }
 
     fn ui_target(&mut self, ui: &mut egui::Ui) {
+        self.layout = LayoutProbe {
+            root: Some(ui.max_rect()),
+            ..Default::default()
+        };
         self.target.prepare_defaults();
         let errors = self.target.validate();
-        egui::Panel::bottom("target_nav")
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                if !errors.is_empty() {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(errors.join("  ·  "))
-                                .size(11.5)
-                                .color(WARN),
-                        )
-                        .wrap(),
-                    );
+        let nav_height = if errors.is_empty() { 62.0 } else { 108.0 };
+        let bar_rect = egui::Rect::from_min_max(
+            egui::pos2(ui.max_rect().left(), ui.max_rect().bottom() - nav_height),
+            ui.max_rect().right_bottom(),
+        );
+        let mut bar_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("target_nav_bar")
+                .max_rect(bar_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        egui::Frame::NONE.show(&mut bar_ui, |ui| {
+            if !errors.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(errors.join("  ·  "))
+                            .size(11.5)
+                            .color(WARN),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(6.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let plan = ui.add_enabled(errors.is_empty(), egui::Button::new("Plan prüfen  →"));
+                self.layout.target_plan = Some(plan.rect);
+                if plan.clicked() {
+                    self.review_plan();
                 }
-                ui.add_space(6.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(errors.is_empty(), egui::Button::new("Plan prüfen  →"))
-                        .clicked()
-                    {
-                        self.recompute_plan();
-                        self.screen = Screen::Review;
-                    }
-                    if ui.button("← Zurück").clicked() {
-                        self.screen = Screen::Folders;
-                    }
-                });
+                let back = ui.button("← Zurück");
+                self.layout.target_back = Some(back.rect);
+                if back.clicked() {
+                    self.screen = Screen::Folders;
+                }
             });
+        });
+        self.layout.target_nav = Some(bar_rect);
         section_title(
             ui,
             "Zielkonto",
             "IMAP für E-Mail, CalDAV/CardDAV für Termine und Kontakte.",
         );
-        let form_height = (ui.available_height() - 8.0).max(200.0);
+        let form_height = (bar_rect.top() - ui.cursor().top() - 8.0).max(160.0);
         egui::ScrollArea::vertical()
             .max_height(form_height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 if ui.available_width() >= 900.0 {
                     ui.columns(2, |columns| {
-                        self.imap_card(&mut columns[0]);
-                        self.dav_card(&mut columns[1]);
+                        self.layout.imap_card = Some(self.imap_card(&mut columns[0]));
+                        self.layout.dav_card = Some(self.dav_card(&mut columns[1]));
                     });
                 } else {
-                    self.imap_card(ui);
+                    self.layout.imap_card = Some(self.imap_card(ui));
                     ui.add_space(12.0);
-                    self.dav_card(ui);
+                    self.layout.dav_card = Some(self.dav_card(ui));
                 }
             });
     }
 
-    fn imap_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, |ui| {
+    fn imap_card(&mut self, ui: &mut egui::Ui) -> egui::Rect {
+        let response = card(ui, |ui| {
             ui.label(egui::RichText::new("IMAP").strong().size(15.0));
             ui.add_space(6.0);
             egui::Grid::new("imap_grid")
@@ -814,10 +898,11 @@ impl App {
                 .color(MUTED),
             );
         });
+        response.response.rect
     }
 
-    fn dav_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, |ui| {
+    fn dav_card(&mut self, ui: &mut egui::Ui) -> egui::Rect {
+        let response = card(ui, |ui| {
             ui.label(egui::RichText::new("SOGo / DAV").strong().size(15.0));
             ui.add_space(6.0);
             egui::Grid::new("dav_grid")
@@ -858,6 +943,7 @@ impl App {
                 .color(MUTED),
             );
         });
+        response.response.rect
     }
 
     fn ui_review(&mut self, ui: &mut egui::Ui) {
@@ -1055,83 +1141,27 @@ impl App {
     }
 }
 
-fn configure(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = BG;
-    visuals.window_fill = BG;
-    visuals.extreme_bg_color = egui::Color32::from_rgb(11, 13, 16);
-    visuals.faint_bg_color = CARD;
-    visuals.override_text_color = Some(TEXT);
-    visuals.selection.bg_fill = ACCENT;
-    visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
-    visuals.widgets.noninteractive.bg_fill = CARD;
-    visuals.widgets.noninteractive.bg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(45, 49, 58));
-    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, TEXT);
-    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(36, 40, 48);
-    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT);
-    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(44, 49, 60);
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
-    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
-    // `strong_text_color()` is derived from the active widget color. Keeping
-    // this light avoids black headings on the dark background.
-    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(38, 104, 160);
-    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT);
-    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, TEXT);
-    visuals.widgets.open.bg_fill = egui::Color32::from_rgb(44, 49, 60);
-    visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, TEXT);
-    visuals.window_corner_radius = egui::CornerRadius::same(12);
-
-    // Never follow the Windows light theme: the custom palette is always dark.
-    ctx.set_theme(egui::ThemePreference::Dark);
-    ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
-    ctx.set_visuals_of(egui::Theme::Light, visuals.clone());
-    ctx.set_visuals(visuals);
-
-    ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(10.0, 9.0);
-        style.spacing.button_padding = egui::vec2(14.0, 8.0);
-        style.spacing.interact_size.y = 30.0;
-        style.text_styles.insert(
-            egui::TextStyle::Heading,
-            egui::FontId::new(22.0, egui::FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            egui::TextStyle::Body,
-            egui::FontId::new(14.0, egui::FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            egui::TextStyle::Button,
-            egui::FontId::new(14.0, egui::FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            egui::TextStyle::Small,
-            egui::FontId::new(11.0, egui::FontFamily::Proportional),
-        );
-    });
-}
-
 fn section_title(ui: &mut egui::Ui, title: &str, subtitle: &str) {
     ui.label(egui::RichText::new(title).size(21.0).strong());
     ui.label(egui::RichText::new(subtitle).size(12.5).color(MUTED));
     ui.add_space(12.0);
 }
 
-fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
     egui::Frame::NONE
         .fill(CARD)
-        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(42, 46, 55)))
+        .stroke(egui::Stroke::new(1.0, BORDER))
         .corner_radius(egui::CornerRadius::same(10))
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            add(ui);
-        });
+            add(ui)
+        })
 }
 
 fn stat(ui: &mut egui::Ui, label: &str, value: &str) {
     egui::Frame::NONE
-        .fill(egui::Color32::from_rgb(20, 23, 28))
+        .fill(STAT_BG)
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
@@ -1144,8 +1174,11 @@ fn stat(ui: &mut egui::Ui, label: &str, value: &str) {
 
 fn banner(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     egui::Frame::NONE
-        .fill(color.gamma_multiply(0.12))
-        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.5)))
+        .fill(theme::banner_fill(color, BG))
+        .stroke(egui::Stroke::new(
+            1.0,
+            color.gamma_multiply(theme::BANNER_STROKE_ALPHA),
+        ))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
@@ -1293,7 +1326,7 @@ mod tests {
     #[test]
     fn dark_theme_keeps_strong_text_light() {
         let ctx = egui::Context::default();
-        configure(&ctx);
+        theme::configure(&ctx);
         let style = ctx.style_of(egui::Theme::Dark);
         assert_eq!(style.visuals.strong_text_color(), TEXT);
         assert_eq!(style.visuals.text_color(), TEXT);
@@ -1330,14 +1363,225 @@ mod tests {
             report: None,
             run_error: None,
             data_dir: None,
+            layout: LayoutProbe::default(),
         }
     }
 
+    const TEST_SIZE: egui::Vec2 = egui::vec2(1040.0, 760.0);
+
+    fn run_frame(app: &mut App, events: Vec<egui::Event>) -> LayoutProbe {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx);
+        ctx.set_fonts(egui::FontDefinitions::empty());
+        run_frame_with(&ctx, app, events)
+    }
+
+    fn run_frame_with(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> LayoutProbe {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, TEST_SIZE)),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |ui| app.draw_screen(ui));
+        output.drop_without_applying_deltas();
+        app.layout.clone()
+    }
+
+    struct Harness {
+        ctx: egui::Context,
+        app: App,
+    }
+
+    impl Harness {
+        fn new(app: App) -> Self {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx);
+            ctx.set_fonts(egui::FontDefinitions::empty());
+            Self { ctx, app }
+        }
+
+        fn frame(&mut self) -> LayoutProbe {
+            run_frame_with(&self.ctx, &mut self.app, Vec::new())
+        }
+
+        fn click(&mut self, rect: egui::Rect) {
+            let pos = rect.center();
+            run_frame_with(
+                &self.ctx,
+                &mut self.app,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+            run_frame_with(
+                &self.ctx,
+                &mut self.app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                }],
+            );
+            run_frame_with(
+                &self.ctx,
+                &mut self.app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                }],
+            );
+        }
+    }
+
+    fn assert_visible(root: egui::Rect, rect: egui::Rect, name: &str) {
+        assert!(
+            rect.left() >= root.left() - 0.5
+                && rect.right() <= root.right() + 0.5
+                && rect.top() >= root.top() - 0.5
+                && rect.bottom() <= root.bottom() + 0.5,
+            "{name} liegt außerhalb des sichtbaren Bereichs: {rect:?} nicht in {root:?}"
+        );
+    }
+
     #[test]
-    fn folder_and_target_screens_render() {
+    fn headless_pst_load_select_folders_and_build_plan() {
+        let fixture = include_bytes!("../tests/fixtures/migration-sample.pst");
+        let dir = tempfile::tempdir().expect("temporäres Verzeichnis");
+        let path = dir.path().join("migration-sample.pst");
+        std::fs::write(&path, fixture).expect("PST-Fixture schreiben");
+
         let mut app = test_app();
-        egui::__run_test_ui(|ui| app.ui_folders(ui));
-        egui::__run_test_ui(|ui| app.ui_target(ui));
+        app.screen = Screen::Source;
+        app.load_source(path);
+        assert!(
+            app.scan.is_some(),
+            "PST-Fixture muss lesbar sein: {:?}",
+            app.scan_error
+        );
+        assert!(!app.nodes.is_empty(), "Ordnerbaum darf nicht leer sein");
+        let mut ui = Harness::new(app);
+
+        let source_layout = ui.frame();
+        assert_visible(
+            source_layout.root.expect("Quellbereich"),
+            source_layout.source_next.expect("Weiter-Button"),
+            "Weiter zu den Ordnern",
+        );
+        ui.click(source_layout.source_next.expect("Weiter-Button"));
+        assert_eq!(ui.app.screen, Screen::Folders);
+
+        for node in &mut ui.app.nodes {
+            node.set_selected(true);
+        }
+        let folders_layout = ui.frame();
+        assert_visible(
+            folders_layout.root.expect("Ordnerbereich"),
+            folders_layout.folders_next.expect("Weiter zum Ziel"),
+            "Weiter zum Ziel",
+        );
+        assert_visible(
+            folders_layout.root.expect("Ordnerbereich"),
+            folders_layout.folders_back.expect("Zurück"),
+            "Zurück",
+        );
+        let list = folders_layout.folder_list.expect("Ordnerliste");
+        let nav = folders_layout.folders_nav.expect("Ordner-Navigation");
+        assert!(
+            list.bottom() <= nav.top() + 0.5,
+            "Ordnerliste verdeckt die Navigation: {list:?} / {nav:?}"
+        );
+        ui.click(folders_layout.folders_next.expect("Weiter zum Ziel"));
+        assert_eq!(ui.app.screen, Screen::Target);
+
+        ui.app.target.host = "mail.example.de".to_string();
+        ui.app.target.user = "benutzer@example.de".to_string();
+        ui.app.target.password = "app-passwort".to_string();
+        let target_layout = ui.frame();
+        assert!(
+            ui.app.target.validate().is_empty(),
+            "Vorbelegung muss das Formular gültig machen: {:?}",
+            ui.app.target.validate()
+        );
+        assert_visible(
+            target_layout.root.expect("Zielbereich"),
+            target_layout.target_plan.expect("Plan prüfen"),
+            "Plan prüfen",
+        );
+        assert_visible(
+            target_layout.root.expect("Zielbereich"),
+            target_layout.target_back.expect("Zurück"),
+            "Zurück",
+        );
+        assert_visible(
+            target_layout.root.expect("Zielbereich"),
+            target_layout.imap_card.expect("IMAP-Karte"),
+            "IMAP-Karte",
+        );
+        assert_visible(
+            target_layout.root.expect("Zielbereich"),
+            target_layout.dav_card.expect("SOGo-Karte"),
+            "SOGo-Karte",
+        );
+        assert!(
+            target_layout.imap_card.unwrap().bottom()
+                <= target_layout.target_nav.unwrap().top() + 0.5,
+            "IMAP-Karte liegt unter der Navigation"
+        );
+        assert!(
+            target_layout.dav_card.unwrap().bottom()
+                <= target_layout.target_nav.unwrap().top() + 0.5,
+            "SOGo-Karte liegt unter der Navigation"
+        );
+
+        ui.click(target_layout.target_plan.expect("Plan prüfen"));
+        assert_eq!(ui.app.screen, Screen::Review);
+        assert!(ui.app.plan_total > 0, "Der Plan muss Elemente enthalten");
+        assert!(ui.app.plan_cal >= 1, "Kalender-Termin fehlt im Plan");
+        assert!(ui.app.plan_contacts >= 1, "Kontakt fehlt im Plan");
+        assert!(
+            ui.app.warnings.is_empty(),
+            "Planwarnungen: {:?}",
+            ui.app.warnings
+        );
+    }
+
+    #[test]
+    fn long_folder_list_keeps_navigation_visible() {
+        let mut app = test_app();
+        app.nodes = (0..120)
+            .map(|index| SelectNode {
+                path: format!("Archiv/Ordner-{index}"),
+                name: format!("Ordner {index}"),
+                kind: "Ordner",
+                item_count: 1,
+                byte_size: 64,
+                selected: true,
+                children: Vec::new(),
+            })
+            .collect();
+        let layout = run_frame(&mut app, Vec::new());
+        let root = layout.root.expect("Ordnerbereich");
+        let nav = layout.folders_nav.expect("Ordner-Navigation");
+        let list = layout.folder_list.expect("Ordnerliste");
+        assert_visible(
+            root,
+            layout.folders_next.expect("Weiter-Button"),
+            "Weiter-Button",
+        );
+        assert_visible(
+            root,
+            layout.folders_back.expect("Zurück-Button"),
+            "Zurück-Button",
+        );
+        assert!(
+            nav.top() < root.bottom(),
+            "Ordner-Navigation ist nicht sichtbar"
+        );
+        assert!(
+            list.bottom() <= nav.top() + 0.5,
+            "Lange Ordnerliste verdeckt die Navigation: {list:?} / {nav:?}"
+        );
     }
 }
 

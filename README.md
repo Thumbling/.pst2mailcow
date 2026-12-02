@@ -430,9 +430,9 @@ Aktuell enthalten:
 - **Core:** Ordnerauswahl, Zielzuordnung, Plan-Hash, Journal-Zustände, Resume inkl. getrenntem Ziel-Fingerabdruck.
 - **Formats:** MIME-Header/Body/Anhang, Quoted-Printable, RFC-2047-Kurzwörter, Anzeigenamen-Quoting, vCard 3.0, Verteilergrenze, iCalendar inkl. wöchentlicher RRULE.
 - **Targets:** modifiziertes UTF-7.
-- **GUI:** dunkles Theme mit hellem Text, automatische SOGo-URL-Vorbelegung und Rendern der Ordner-/Zielansicht.
+- **GUI:** Kontrastmatrix aller Textfarb-Rollen gegen die tatsächlichen Flächen (mindestens 4.5:1, inklusive Schwarz-auf-Dunkel-Gegenprobe), automatische SOGo-URL-Vorbelegung, headless PST → Ordner → Ziel → Plan mit echter PST-Fixture sowie sichtbare Navigation bei 120 Ordnern.
 
-Aktuell: 5 Tests im Core, 10 in den Formaten, 1 in den Targets und 3 in der GUI (19 gesamt).
+Aktuell: 5 Tests im Core, 10 in den Formaten, 1 in den Targets und 6 in der GUI (22 gesamt).
 
 Zusätzlich wurde die PST-Lesestrecke manuell gegen öffentliche, redistributable Fixtures geprüft:
 
