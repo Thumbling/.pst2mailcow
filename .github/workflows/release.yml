@@ -32,6 +32,9 @@ jobs:
           cargo build --release --locked -p p2m-app --target x86_64-pc-windows-msvc
           cargo build --release --locked -p p2m-cli --target x86_64-pc-windows-msvc
 
+      - name: Smoke test CLI
+        run: target\x86_64-pc-windows-msvc\release\p2m.exe --help
+
       - name: Package
         shell: pwsh
         run: |
@@ -39,7 +42,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/pst2mailcow.exe $out/
           Copy-Item target/x86_64-pc-windows-msvc/release/p2m.exe $out/
-          Copy-Item README.md, config.example.json, LICENSE-MIT, LICENSE-APACHE $out/
+          Copy-Item README.md, config.example.json, THIRD_PARTY.md, LICENSE-MIT, LICENSE-APACHE $out/
           Compress-Archive -Path "$out/*" -DestinationPath "${out}.zip"
           $zipHash = (Get-FileHash "${out}.zip" -Algorithm SHA256).Hash.ToLower()
           $exeHash = (Get-FileHash "$out/pst2mailcow.exe" -Algorithm SHA256).Hash.ToLower()
@@ -78,5 +81,8 @@ jobs:
 
             - Die GUI speichert keine Passwörter.
             - Die Live-Abnahme gegen einen echten mailcow-/SOGo-Server steht noch aus; Details im README unter „Bekannte Grenzen“.
+            - Die EXE ist nicht signiert; Windows SmartScreen kann einen Hinweis zeigen („Weitere Informationen“ → „Trotzdem ausführen“).
+            - Die GUI benötigt einen OpenGL-fähigen Grafiktreiber. Ohne passenden Treiber (z. B. in RDP/VMs) die CLI `p2m.exe` aus dem ZIP verwenden.
+            - `SHA256SUMS.txt` enthält je eine Zeile für das ZIP und die Einzel-EXE; prüfen Sie die Zeile der heruntergeladenen Datei.
             - Prüfsumme prüfen: `Get-FileHash .\pst2mailcow-${{ github.ref_name }}-windows-x64.zip -Algorithm SHA256`
           fail_on_unmatched_files: true

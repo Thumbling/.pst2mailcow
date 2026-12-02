@@ -114,6 +114,7 @@ PST (lokal, read-only)
 
 - Windows 10/11 (x86_64), portabel.
 - Keine Installation, kein Installer, kein WebView2, keine VC++-Redistributable bei statisch gelinktem Build.
+- OpenGL-fähiger Grafiktreiber für die GUI; die CLI `p2m.exe` benötigt ihn nicht.
 - Netzwerkzugriff auf IMAP (993) und HTTPS (443) des Zielservers.
 
 ### Zum Bauen
@@ -465,7 +466,7 @@ Die CI führt keine Live-IMAP-/DAV-Tests gegen einen echten Server aus. Der End-
 Diese Punkte sind bewusst offen und vor einem Produktiveinsatz zu adressieren:
 
 1. **Keine Live-Abnahme in dieser Umgebung.** Es stand kein mailcow/SOGo-Server und kein echtes Postfach zur Verfügung. Die Protokolladapter sind implementiert und werden im End-to-End-Test gegen lokale Mock-Server geprüft, aber nicht gegen einen echten Server verifiziert.
-2. **Windows-Build und GUI-Smoke-Test** wurden lokal mit statischer CRT gebaut bzw. gestartet; eine visuelle Abnahme auf mehreren DPI-Stufen und ein Test auf einem frischen Windows-Rechner stehen noch aus. Die CI reproduziert den portablen MSVC-Build.
+2. **Windows-Build und GUI-Prüfung:** Der portable MSVC-Build mit statischer CRT wurde lokal gebaut; die GUI wurde headless über echte egui-Frames (Kontrast, Layout, Ablauf) geprüft. Ein Start des Fensters auf einem echten Desktop, eine visuelle Abnahme auf mehreren DPI-Stufen und ein Test auf einem frischen Windows-Rechner stehen noch aus. Die CI reproduziert den portablen MSVC-Build.
 3. **Eingebettete Nachrichten** können fehlschlagen, wenn `PR_ATTACH_METHOD` in der Anhangstabelle/dem Anhangsobjekt fehlt (in Testfixtures beobachtet). Die äußere Nachricht wird dann ohne diesen Anhang geschrieben; der Report enthält eine Warnung.
 4. **ANSI-PST:** `String8` wird als CP1252 interpretiert. Andere Codepages (z. B. Kyrillisch, Japanisch) werden nicht korrekt dekodiert.
 5. **Zeitzonen:** Zeitgebundene Termine werden als UTC mit `Z` geschrieben; eine `VTIMEZONE` wird nicht erzeugt. Ganztagstermine werden als lokales Datum der Systemzeitzone ausgegeben. Serien über DST-Grenzen und PSTs aus einer anderen Zeitzone können abweichen.
@@ -515,7 +516,9 @@ Diese Punkte sind bewusst offen und vor einem Produktiveinsatz zu adressieren:
 ### GUI startet nicht
 
 - Windows 10/11 x86_64 erforderlich.
+- **SmartScreen:** Die EXE ist nicht signiert. Windows kann „Windows hat den Start dieser App verhindert“ anzeigen; über „Weitere Informationen“ → „Trotzdem ausführen“ starten.
 - Bei MSVC-Build ohne statische CRT: Visual C++ Redistributable installieren **oder** mit `RUSTFLAGS="-C target-feature=+crt-static"` neu bauen.
+- **Grafiktreiber:** Die GUI benötigt OpenGL. In VMs oder RDP-Sitzungen ohne GPU-Treiber ggf. einen aktuellen Treiber installieren oder die CLI `p2m.exe` aus dem ZIP verwenden.
 - Release-Builds haben kein Konsolenfenster. Bei Startproblemen die Windows-Ereignisanzeige prüfen oder einen Debug-Build aus einer Konsole starten.
 
 ---
