@@ -731,13 +731,14 @@ impl App {
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 if !errors.is_empty() {
-                    for error in &errors {
-                        ui.label(
-                            egui::RichText::new(format!("· {error}"))
-                                .size(12.0)
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(errors.join("  ·  "))
+                                .size(11.5)
                                 .color(WARN),
-                        );
-                    }
+                        )
+                        .wrap(),
+                    );
                 }
                 ui.add_space(6.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -758,86 +759,104 @@ impl App {
             "Zielkonto",
             "IMAP für E-Mail, CalDAV/CardDAV für Termine und Kontakte.",
         );
-        let form_height = (ui.available_height() - 8.0).max(220.0);
+        let form_height = (ui.available_height() - 8.0).max(200.0);
         egui::ScrollArea::vertical()
             .max_height(form_height)
+            .auto_shrink([false, true])
             .show(ui, |ui| {
-            card(ui, |ui| {
-                ui.label(egui::RichText::new("IMAP").strong().size(15.0));
-                ui.add_space(6.0);
-                egui::Grid::new("imap_grid")
-                    .num_columns(2)
-                    .spacing([18.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Host");
-                        ui.text_edit_singleline(&mut self.target.host);
-                        ui.end_row();
-                        ui.label("Port");
-                        ui.add(egui::TextEdit::singleline(&mut self.target.port).desired_width(90.0));
-                        ui.end_row();
-                        ui.label("TLS");
-                        ui.checkbox(&mut self.target.tls, "Implizites TLS (993)");
-                        ui.end_row();
-                        ui.label("Benutzer");
-                        ui.text_edit_singleline(&mut self.target.user);
-                        ui.end_row();
-                        ui.label("Passwort");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.target.password)
-                                .password(true)
-                                .desired_width(320.0),
-                        );
-                        ui.end_row();
+                if ui.available_width() >= 900.0 {
+                    ui.columns(2, |columns| {
+                        self.imap_card(&mut columns[0]);
+                        self.dav_card(&mut columns[1]);
                     });
-                ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new(
-                        "Für SOGo ein App-Passwort mit DAV-Zugriff verwenden. Das Passwort bleibt nur im Arbeitsspeicher.",
-                    )
-                    .size(11.0)
-                    .color(MUTED),
-                );
-            });
-
-            ui.add_space(12.0);
-            card(ui, |ui| {
-                ui.label(egui::RichText::new("SOGo / DAV").strong().size(15.0));
-                ui.add_space(6.0);
-                egui::Grid::new("dav_grid")
-                    .num_columns(2)
-                    .spacing([18.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("SOGo-Basis");
-                        ui.text_edit_singleline(&mut self.target.dav_host);
-                        ui.end_row();
-                        ui.label("Kalender-URL");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.target.calendar_url)
-                                .desired_width(460.0),
-                        );
-                        ui.end_row();
-                        ui.label("Kontakt-URL");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.target.contacts_url)
-                                .desired_width(460.0),
-                        );
-                        ui.end_row();
-                    });
-                ui.add_space(6.0);
-                if ui.button("SOGo-URLs aus Basis und Benutzer erzeugen").clicked() {
-                    self.target.calendar_url.clear();
-                    self.target.contacts_url.clear();
-                    self.target.defaults_generated = false;
-                    self.target.prepare_defaults();
+                } else {
+                    self.imap_card(ui);
+                    ui.add_space(12.0);
+                    self.dav_card(ui);
                 }
-                ui.label(
-                    egui::RichText::new(
-                        "Beispiel: https://mail.example.de  →  /SOGo/dav/benutzer@example.de/Calendar/personal/",
-                    )
-                    .size(11.0)
-                    .color(MUTED),
-                );
             });
+    }
+
+    fn imap_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, |ui| {
+            ui.label(egui::RichText::new("IMAP").strong().size(15.0));
+            ui.add_space(6.0);
+            egui::Grid::new("imap_grid")
+                .num_columns(2)
+                .spacing([14.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Host");
+                    ui.text_edit_singleline(&mut self.target.host);
+                    ui.end_row();
+                    ui.label("Port");
+                    ui.add(egui::TextEdit::singleline(&mut self.target.port).desired_width(90.0));
+                    ui.end_row();
+                    ui.label("TLS");
+                    ui.checkbox(&mut self.target.tls, "Implizites TLS (993)");
+                    ui.end_row();
+                    ui.label("Benutzer");
+                    ui.text_edit_singleline(&mut self.target.user);
+                    ui.end_row();
+                    ui.label("Passwort");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.target.password)
+                            .password(true)
+                            .desired_width(300.0),
+                    );
+                    ui.end_row();
+                });
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(
+                    "Für SOGo ein App-Passwort mit DAV-Zugriff verwenden. Das Passwort bleibt nur im Arbeitsspeicher.",
+                )
+                .size(11.0)
+                .color(MUTED),
+            );
+        });
+    }
+
+    fn dav_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, |ui| {
+            ui.label(egui::RichText::new("SOGo / DAV").strong().size(15.0));
+            ui.add_space(6.0);
+            egui::Grid::new("dav_grid")
+                .num_columns(2)
+                .spacing([14.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("SOGo-Basis");
+                    ui.text_edit_singleline(&mut self.target.dav_host);
+                    ui.end_row();
+                    ui.label("Kalender-URL");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.target.calendar_url)
+                            .desired_width(300.0),
+                    );
+                    ui.end_row();
+                    ui.label("Kontakt-URL");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.target.contacts_url)
+                            .desired_width(300.0),
+                    );
+                    ui.end_row();
+                });
+            ui.add_space(6.0);
+            if ui
+                .button("SOGo-URLs aus Basis und Benutzer erzeugen")
+                .clicked()
+            {
+                self.target.calendar_url.clear();
+                self.target.contacts_url.clear();
+                self.target.defaults_generated = false;
+                self.target.prepare_defaults();
+            }
+            ui.label(
+                egui::RichText::new(
+                    "Beispiel: https://mail.example.de  →  /SOGo/dav/benutzer@example.de/Calendar/personal/",
+                )
+                .size(11.0)
+                .color(MUTED),
+            );
         });
     }
 
