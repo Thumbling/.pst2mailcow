@@ -23,6 +23,7 @@ const ACCENT: egui::Color32 = egui::Color32::from_rgb(92, 184, 255);
 const BG: egui::Color32 = egui::Color32::from_rgb(16, 18, 22);
 const CARD: egui::Color32 = egui::Color32::from_rgb(26, 29, 35);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(150, 158, 170);
+const TEXT: egui::Color32 = egui::Color32::from_rgb(232, 236, 243);
 const OK: egui::Color32 = egui::Color32::from_rgb(110, 210, 150);
 const WARN: egui::Color32 = egui::Color32::from_rgb(240, 190, 90);
 const BAD: egui::Color32 = egui::Color32::from_rgb(240, 110, 110);
@@ -117,6 +118,7 @@ struct TargetForm {
     dav_host: String,
     calendar_url: String,
     contacts_url: String,
+    defaults_generated: bool,
 }
 
 impl Default for TargetForm {
@@ -130,11 +132,31 @@ impl Default for TargetForm {
             dav_host: String::new(),
             calendar_url: String::new(),
             contacts_url: String::new(),
+            defaults_generated: false,
         }
     }
 }
 
 impl TargetForm {
+    /// Fill the DAV host and collection URLs from the IMAP host and user.
+    /// Existing values are never overwritten, so custom SOGo paths survive.
+    fn prepare_defaults(&mut self) {
+        if self.defaults_generated {
+            return;
+        }
+        if self.dav_host.trim().is_empty() && !self.host.trim().is_empty() {
+            let host = self
+                .host
+                .trim()
+                .trim_start_matches("https://")
+                .trim_start_matches("http://");
+            self.dav_host = format!("https://{host}");
+        }
+        self.apply_sogo_defaults();
+        self.defaults_generated =
+            !self.calendar_url.trim().is_empty() && !self.contacts_url.trim().is_empty();
+    }
+
     fn apply_sogo_defaults(&mut self) {
         if self.dav_host.trim().is_empty() {
             return;
@@ -642,6 +664,23 @@ impl App {
     }
 
     fn ui_folders(&mut self, ui: &mut egui::Ui) {
+        // Reserve the navigation before the list so it stays visible even when
+        // the window is small or a deep folder tree fills the screen.
+        egui::Panel::bottom("folders_nav")
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Weiter zum Ziel  →").clicked() {
+                        self.target.prepare_defaults();
+                        self.screen = Screen::Target;
+                        self.recompute_plan();
+                    }
+                    if ui.button("← Zurück").clicked() {
+                        self.screen = Screen::Source;
+                    }
+                });
+            });
         section_title(
             ui,
             "Ordner auswählen",
@@ -670,9 +709,10 @@ impl App {
             );
         });
         ui.add_space(8.0);
+        let list_height = (ui.available_height() - 40.0).clamp(180.0, 430.0);
         card(ui, |ui| {
             egui::ScrollArea::vertical()
-                .max_height(430.0)
+                .max_height(list_height)
                 .show(ui, |ui| {
                     if self.nodes.is_empty() {
                         ui.label("Keine Ordner gefunden.");
@@ -682,26 +722,46 @@ impl App {
                     }
                 });
         });
-
-        ui.add_space(12.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Weiter zum Ziel  →").clicked() {
-                self.recompute_plan();
-                self.screen = Screen::Target;
-            }
-            if ui.button("← Zurück").clicked() {
-                self.screen = Screen::Source;
-            }
-        });
     }
 
     fn ui_target(&mut self, ui: &mut egui::Ui) {
+        self.target.prepare_defaults();
+        let errors = self.target.validate();
+        egui::Panel::bottom("target_nav")
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                if !errors.is_empty() {
+                    for error in &errors {
+                        ui.label(
+                            egui::RichText::new(format!("· {error}"))
+                                .size(12.0)
+                                .color(WARN),
+                        );
+                    }
+                }
+                ui.add_space(6.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(errors.is_empty(), egui::Button::new("Plan prüfen  →"))
+                        .clicked()
+                    {
+                        self.recompute_plan();
+                        self.screen = Screen::Review;
+                    }
+                    if ui.button("← Zurück").clicked() {
+                        self.screen = Screen::Folders;
+                    }
+                });
+            });
         section_title(
             ui,
             "Zielkonto",
             "IMAP für E-Mail, CalDAV/CardDAV für Termine und Kontakte.",
         );
-        egui::ScrollArea::vertical().max_height(500.0).show(ui, |ui| {
+        let form_height = (ui.available_height() - 8.0).max(220.0);
+        egui::ScrollArea::vertical()
+            .max_height(form_height)
+            .show(ui, |ui| {
             card(ui, |ui| {
                 ui.label(egui::RichText::new("IMAP").strong().size(15.0));
                 ui.add_space(6.0);
@@ -767,7 +827,8 @@ impl App {
                 if ui.button("SOGo-URLs aus Basis und Benutzer erzeugen").clicked() {
                     self.target.calendar_url.clear();
                     self.target.contacts_url.clear();
-                    self.target.apply_sogo_defaults();
+                    self.target.defaults_generated = false;
+                    self.target.prepare_defaults();
                 }
                 ui.label(
                     egui::RichText::new(
@@ -777,32 +838,6 @@ impl App {
                     .color(MUTED),
                 );
             });
-        });
-
-        let errors = self.target.validate();
-        if !errors.is_empty() {
-            ui.add_space(8.0);
-            for error in &errors {
-                ui.label(
-                    egui::RichText::new(format!("· {error}"))
-                        .size(12.0)
-                        .color(WARN),
-                );
-            }
-        }
-
-        ui.add_space(12.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add_enabled(errors.is_empty(), egui::Button::new("Plan prüfen  →"))
-                .clicked()
-            {
-                self.recompute_plan();
-                self.screen = Screen::Review;
-            }
-            if ui.button("← Zurück").clicked() {
-                self.screen = Screen::Folders;
-            }
         });
     }
 
@@ -1007,19 +1042,31 @@ fn configure(ctx: &egui::Context) {
     visuals.window_fill = BG;
     visuals.extreme_bg_color = egui::Color32::from_rgb(11, 13, 16);
     visuals.faint_bg_color = CARD;
+    visuals.override_text_color = Some(TEXT);
     visuals.selection.bg_fill = ACCENT;
     visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
     visuals.widgets.noninteractive.bg_fill = CARD;
     visuals.widgets.noninteractive.bg_stroke =
         egui::Stroke::new(1.0, egui::Color32::from_rgb(45, 49, 58));
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, TEXT);
     visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(36, 40, 48);
-    visuals.widgets.inactive.fg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(225, 230, 238));
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT);
     visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(44, 49, 60);
     visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
-    visuals.widgets.active.bg_fill = ACCENT;
-    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::BLACK);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+    // `strong_text_color()` is derived from the active widget color. Keeping
+    // this light avoids black headings on the dark background.
+    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(38, 104, 160);
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, TEXT);
+    visuals.widgets.open.bg_fill = egui::Color32::from_rgb(44, 49, 60);
+    visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, TEXT);
     visuals.window_corner_radius = egui::CornerRadius::same(12);
+
+    // Never follow the Windows light theme: the custom palette is always dark.
+    ctx.set_theme(egui::ThemePreference::Dark);
+    ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
+    ctx.set_visuals_of(egui::Theme::Light, visuals.clone());
     ctx.set_visuals(visuals);
 
     ctx.all_styles_mut(|style| {
@@ -1199,6 +1246,80 @@ fn hash_source(path: &Path) -> Result<String> {
         }
     }
     Ok(hex::encode(hasher.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sogo_defaults_unblock_the_plan() {
+        let mut target = TargetForm::default();
+        target.host = "mail.example.de".to_string();
+        target.user = "benutzer@example.de".to_string();
+        target.password = "app-passwort".to_string();
+        target.prepare_defaults();
+        assert_eq!(target.dav_host, "https://mail.example.de");
+        assert_eq!(
+            target.calendar_url,
+            "https://mail.example.de/SOGo/dav/benutzer@example.de/Calendar/personal/"
+        );
+        assert_eq!(
+            target.contacts_url,
+            "https://mail.example.de/SOGo/dav/benutzer@example.de/Contacts/personal/"
+        );
+        assert!(target.validate().is_empty());
+    }
+
+    #[test]
+    fn dark_theme_keeps_strong_text_light() {
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let style = ctx.style_of(egui::Theme::Dark);
+        assert_eq!(style.visuals.strong_text_color(), TEXT);
+        assert_eq!(style.visuals.text_color(), TEXT);
+    }
+
+    fn test_app() -> App {
+        App {
+            screen: Screen::Folders,
+            source: None,
+            scan: None,
+            scan_error: None,
+            nodes: vec![SelectNode {
+                path: "Posteingang".to_string(),
+                name: "Posteingang".to_string(),
+                kind: "Posteingang",
+                item_count: 3,
+                byte_size: 1024,
+                selected: true,
+                children: Vec::new(),
+            }],
+            target: TargetForm::default(),
+            warnings: Vec::new(),
+            plan_total: 0,
+            plan_mail: 0,
+            plan_cal: 0,
+            plan_contacts: 0,
+            plan_bytes: 0,
+            rx: None,
+            running: false,
+            progress_done: 0,
+            progress_total: 0,
+            current_target: String::new(),
+            log: Vec::new(),
+            report: None,
+            run_error: None,
+            data_dir: None,
+        }
+    }
+
+    #[test]
+    fn folder_and_target_screens_render() {
+        let mut app = test_app();
+        egui::__run_test_ui(|ui| app.ui_folders(ui));
+        egui::__run_test_ui(|ui| app.ui_target(ui));
+    }
 }
 
 fn open_folder(file: &Path) {

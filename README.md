@@ -178,7 +178,7 @@ Der GNU-Build benötigt MinGW-w64. Die GitHub-CI baut und testet auf Linux sowie
 3. **Ordner:** gewünschte Ordner und Unterordner markieren. Systemordner wie „Sync Issues“, „Aufgaben“ und „Notizen“ sind standardmäßig abgewählt.
 4. **Ziel:**
    - IMAP-Host, Port (993), TLS, Benutzer und App-Passwort.
-   - SOGo-Basis-URL (z. B. `https://mail.example.de`) und Benutzer; mit „SOGo-URLs … erzeugen“ werden Kalender- und Kontakt-URL gefüllt.
+   - SOGo-Basis-URL (z. B. `https://mail.example.de`) und Benutzer. Kalender- und Kontakt-URL werden aus Host und Benutzer automatisch vorbelegt und können überschrieben werden; „SOGo-URLs … erzeugen“ setzt sie neu.
 5. **Prüfen:** Anzahl E-Mails/Termine/Kontakte und Datenmenge kontrollieren.
 6. **Migration starten.** Der Fortschritt zeigt Ordner, Elementzahl und Hinweise. Das Ergebnis nennt geschriebene, übersprungene und fehlgeschlagene Elemente.
 7. Bei Abbruch: Anwendung erneut starten, denselben Lauf konfigurieren; das Journal setzt bereits erledigte Elemente aus.
@@ -430,8 +430,9 @@ Aktuell enthalten:
 - **Core:** Ordnerauswahl, Zielzuordnung, Plan-Hash, Journal-Zustände, Resume inkl. getrenntem Ziel-Fingerabdruck.
 - **Formats:** MIME-Header/Body/Anhang, Quoted-Printable, RFC-2047-Kurzwörter, Anzeigenamen-Quoting, vCard 3.0, Verteilergrenze, iCalendar inkl. wöchentlicher RRULE.
 - **Targets:** modifiziertes UTF-7.
+- **GUI:** dunkles Theme mit hellem Text, automatische SOGo-URL-Vorbelegung und Rendern der Ordner-/Zielansicht.
 
-Aktuell: 5 Tests im Core, 10 in den Formaten und 1 in den Targets (16 gesamt).
+Aktuell: 5 Tests im Core, 10 in den Formaten, 1 in den Targets und 3 in der GUI (19 gesamt).
 
 Zusätzlich wurde die PST-Lesestrecke manuell gegen öffentliche, redistributable Fixtures geprüft:
 
