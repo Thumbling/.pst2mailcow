@@ -1,0 +1,1292 @@
+//! Portable egui wizard for pst2mailcow.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+
+use eframe::egui;
+use p2m_core::config::{AppPaths, RunConfig};
+use p2m_core::domain::{DavConfig, ImapConfig, ProgressEvent, ScanResult, ScannedFolder};
+use p2m_core::engine::{DavSink, Engine, ItemSource, MailSink, RunOutcome};
+use p2m_core::error::{Error, ErrorCode, Result};
+use p2m_core::journal::Journal;
+use p2m_core::plan::build_plan;
+use p2m_formats::StandardRenderer;
+use p2m_pst::reader::PstReader;
+use p2m_targets::dav::DavTarget;
+use p2m_targets::imap::ImapTarget;
+use sha2::{Digest, Sha256};
+
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(92, 184, 255);
+const BG: egui::Color32 = egui::Color32::from_rgb(16, 18, 22);
+const CARD: egui::Color32 = egui::Color32::from_rgb(26, 29, 35);
+const MUTED: egui::Color32 = egui::Color32::from_rgb(150, 158, 170);
+const OK: egui::Color32 = egui::Color32::from_rgb(110, 210, 150);
+const WARN: egui::Color32 = egui::Color32::from_rgb(240, 190, 90);
+const BAD: egui::Color32 = egui::Color32::from_rgb(240, 110, 110);
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1040.0, 760.0])
+            .with_min_inner_size([860.0, 620.0])
+            .with_title("pst2mailcow"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "pst2mailcow",
+        options,
+        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Source,
+    Folders,
+    Target,
+    Review,
+    Running,
+    Report,
+}
+
+#[derive(Clone)]
+struct SelectNode {
+    path: String,
+    name: String,
+    kind: &'static str,
+    item_count: usize,
+    byte_size: u64,
+    selected: bool,
+    children: Vec<SelectNode>,
+}
+
+impl SelectNode {
+    fn from_folder(folder: &ScannedFolder) -> Self {
+        Self {
+            path: folder.path.clone(),
+            name: folder.name.clone(),
+            kind: folder.kind.as_str(),
+            item_count: folder.item_count,
+            byte_size: folder.byte_size,
+            selected: folder.selected,
+            children: folder
+                .children
+                .iter()
+                .map(SelectNode::from_folder)
+                .collect(),
+        }
+    }
+
+    fn set_selected(&mut self, value: bool) {
+        self.selected = value;
+        for child in &mut self.children {
+            child.set_selected(value);
+        }
+    }
+
+    fn selected_paths(&self, out: &mut Vec<String>) {
+        if self.selected {
+            out.push(self.path.clone());
+        }
+        for child in &self.children {
+            child.selected_paths(out);
+        }
+    }
+
+    fn selected_count(&self) -> usize {
+        let mut count = usize::from(self.selected);
+        count += self
+            .children
+            .iter()
+            .map(SelectNode::selected_count)
+            .sum::<usize>();
+        count
+    }
+}
+
+#[derive(Clone)]
+struct TargetForm {
+    host: String,
+    port: String,
+    tls: bool,
+    user: String,
+    password: String,
+    dav_host: String,
+    calendar_url: String,
+    contacts_url: String,
+}
+
+impl Default for TargetForm {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: "993".to_string(),
+            tls: true,
+            user: String::new(),
+            password: String::new(),
+            dav_host: String::new(),
+            calendar_url: String::new(),
+            contacts_url: String::new(),
+        }
+    }
+}
+
+impl TargetForm {
+    fn apply_sogo_defaults(&mut self) {
+        if self.dav_host.trim().is_empty() {
+            return;
+        }
+        let base = self.dav_host.trim().trim_end_matches('/');
+        let user = self.user.trim();
+        if user.is_empty() {
+            return;
+        }
+        if self.calendar_url.trim().is_empty() {
+            self.calendar_url = format!("{base}/SOGo/dav/{user}/Calendar/personal/");
+        }
+        if self.contacts_url.trim().is_empty() {
+            self.contacts_url = format!("{base}/SOGo/dav/{user}/Contacts/personal/");
+        }
+    }
+
+    fn validate(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        if self.host.trim().is_empty() {
+            errors.push("IMAP-Host fehlt".to_string());
+        }
+        if self.port.parse::<u16>().map(|p| p == 0).unwrap_or(true) {
+            errors.push("IMAP-Port muss zwischen 1 und 65535 liegen".to_string());
+        }
+        if self.user.trim().is_empty() {
+            errors.push("Benutzername fehlt".to_string());
+        }
+        if self.password.is_empty() {
+            errors.push("Passwort fehlt".to_string());
+        }
+        if !self.calendar_url.starts_with("https://") {
+            errors.push("Kalender-URL muss mit https:// beginnen".to_string());
+        }
+        if !self.contacts_url.starts_with("https://") {
+            errors.push("Kontakt-URL muss mit https:// beginnen".to_string());
+        }
+        errors
+    }
+
+    fn imap(&self) -> ImapConfig {
+        ImapConfig {
+            host: self.host.trim().to_string(),
+            port: self.port.parse().unwrap_or(993),
+            user: self.user.trim().to_string(),
+            password: self.password.clone(),
+            tls: self.tls,
+        }
+    }
+
+    fn dav(&self) -> DavConfig {
+        DavConfig {
+            base_url: self.dav_host.trim().trim_end_matches('/').to_string(),
+            calendar_url: self.calendar_url.trim().to_string(),
+            contacts_url: self.contacts_url.trim().to_string(),
+            user: self.user.trim().to_string(),
+            password: self.password.clone(),
+        }
+    }
+}
+
+struct RunReport {
+    outcome: RunOutcome,
+    total: usize,
+    pending: usize,
+    done: usize,
+    verified: usize,
+    skipped: usize,
+    failed: usize,
+    failures: Vec<(String, String, String)>,
+    journal_path: PathBuf,
+}
+
+enum Msg {
+    Progress(ProgressEvent),
+    Done(Result<RunReport>),
+}
+
+struct App {
+    screen: Screen,
+    source: Option<PathBuf>,
+    scan: Option<ScanResult>,
+    scan_error: Option<String>,
+    nodes: Vec<SelectNode>,
+    target: TargetForm,
+    warnings: Vec<String>,
+
+    plan_total: usize,
+    plan_mail: usize,
+    plan_cal: usize,
+    plan_contacts: usize,
+    plan_bytes: u64,
+
+    rx: Option<Receiver<Msg>>,
+    running: bool,
+    progress_done: usize,
+    progress_total: usize,
+    current_target: String,
+    log: Vec<String>,
+    report: Option<RunReport>,
+    run_error: Option<String>,
+    data_dir: Option<PathBuf>,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        configure(&cc.egui_ctx);
+        let data_dir = AppPaths::resolve(
+            std::env::current_exe()
+                .ok()
+                .as_deref()
+                .and_then(Path::parent),
+        )
+        .ok()
+        .map(|p| p.data_dir);
+        Self {
+            screen: Screen::Source,
+            source: None,
+            scan: None,
+            scan_error: None,
+            nodes: Vec::new(),
+            target: TargetForm::default(),
+            warnings: Vec::new(),
+            plan_total: 0,
+            plan_mail: 0,
+            plan_cal: 0,
+            plan_contacts: 0,
+            plan_bytes: 0,
+            rx: None,
+            running: false,
+            progress_done: 0,
+            progress_total: 0,
+            current_target: String::new(),
+            log: Vec::new(),
+            report: None,
+            run_error: None,
+            data_dir,
+        }
+    }
+
+    fn pick_source(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Outlook-Datenbank", &["pst", "ost"])
+            .pick_file()
+        {
+            self.load_source(path);
+        }
+    }
+
+    fn load_source(&mut self, path: PathBuf) {
+        self.source = Some(path.clone());
+        self.scan = None;
+        self.scan_error = None;
+        match PstReader::open(&path).and_then(|reader| reader.scan()) {
+            Ok(scan) => {
+                self.nodes = scan.folders.iter().map(SelectNode::from_folder).collect();
+                self.warnings = scan.warnings.clone();
+                self.scan = Some(scan);
+            }
+            Err(error) => {
+                self.scan_error = Some(format!("{}: {}", error.code.as_str(), error.message));
+            }
+        }
+    }
+
+    fn selected_paths(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for node in &self.nodes {
+            node.selected_paths(&mut out);
+        }
+        out
+    }
+
+    fn recompute_plan(&mut self) {
+        self.warnings.clear();
+        self.plan_total = 0;
+        self.plan_mail = 0;
+        self.plan_cal = 0;
+        self.plan_contacts = 0;
+        self.plan_bytes = 0;
+        let (Some(scan), Some(source)) = (&self.scan, &self.source) else {
+            return;
+        };
+        let include = self.selected_paths();
+        if include.is_empty() {
+            self.warnings.push("Keine Ordner ausgewählt".to_string());
+            return;
+        }
+        match build_plan(
+            scan,
+            source.clone(),
+            &include,
+            &[],
+            &self.target.calendar_url,
+            &self.target.contacts_url,
+            None,
+        ) {
+            Ok(plan) => {
+                let (mail, cal, contacts) = plan.counts();
+                self.plan_total = plan.items.len();
+                self.plan_mail = mail;
+                self.plan_cal = cal;
+                self.plan_contacts = contacts;
+                self.plan_bytes = plan.total_bytes();
+            }
+            Err(error) => self
+                .warnings
+                .push(format!("{}: {}", error.code.as_str(), error.message)),
+        }
+    }
+
+    fn start_run(&mut self, ctx: &egui::Context) {
+        let (Some(scan), Some(source)) = (self.scan.clone(), self.source.clone()) else {
+            self.run_error = Some("Keine Quelle geladen".to_string());
+            return;
+        };
+        let include = self.selected_paths();
+        let target = self.target.clone();
+        let plan = match build_plan(
+            &scan,
+            source.clone(),
+            &include,
+            &[],
+            &target.calendar_url,
+            &target.contacts_url,
+            None,
+        ) {
+            Ok(p) => p,
+            Err(error) => {
+                self.run_error = Some(error.message);
+                return;
+            }
+        };
+        if plan.items.is_empty() {
+            self.run_error = Some("Der Plan enthält keine Elemente".to_string());
+            return;
+        }
+        let config = RunConfig {
+            source: source.clone(),
+            imap: Some(target.imap()),
+            dav: Some(target.dav()),
+            include,
+            exclude: Vec::new(),
+            dry_run: false,
+            verify_percent: 0,
+        };
+        let data_dir = self
+            .data_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("pst2mailcow"));
+        let journal_path = data_dir.join("journal.sqlite3");
+        let source_hash = hash_source(&source).unwrap_or_else(|_| "unknown".to_string());
+
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.running = true;
+        self.progress_done = 0;
+        self.progress_total = plan.items.len();
+        self.current_target = "Verbinde …".to_string();
+        self.log.clear();
+        self.run_error = None;
+        self.report = None;
+        self.screen = Screen::Running;
+
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = run_worker(
+                plan,
+                config,
+                source,
+                source_hash,
+                journal_path,
+                tx.clone(),
+                ctx.clone(),
+            );
+            let _ = tx.send(Msg::Done(result));
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll(&mut self) {
+        let Some(rx) = &self.rx else {
+            return;
+        };
+        loop {
+            match rx.try_recv() {
+                Ok(Msg::Progress(event)) => match event {
+                    ProgressEvent::FolderStarted { target, total } => {
+                        self.current_target = format!("{target} ({total})");
+                        self.log.push(format!("Start: {target} · {total} Elemente"));
+                    }
+                    ProgressEvent::ItemDone { state, .. } => {
+                        self.progress_done += 1;
+                        if state == "verified" {
+                            self.log.push("Element verifiziert".to_string());
+                        }
+                    }
+                    ProgressEvent::Warning { message, .. } => {
+                        self.log.push(format!("Hinweis: {message}"));
+                    }
+                    ProgressEvent::FolderFinished {
+                        target,
+                        done,
+                        failed,
+                    } => {
+                        self.log
+                            .push(format!("Fertig: {target} · {done} ok, {failed} Fehler"));
+                    }
+                },
+                Ok(Msg::Done(result)) => {
+                    self.running = false;
+                    match result {
+                        Ok(report) => {
+                            self.report = Some(report);
+                            self.screen = Screen::Report;
+                        }
+                        Err(error) => {
+                            self.run_error =
+                                Some(format!("{}: {}", error.code.as_str(), error.message));
+                            self.screen = Screen::Report;
+                        }
+                    }
+                    self.rx = None;
+                    return;
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.running = false;
+                    self.run_error = Some("Import-Thread wurde beendet".to_string());
+                    self.screen = Screen::Report;
+                    self.rx = None;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
+        self.poll();
+        if self.running {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+
+        if let Some(path) = dropped_pst(&ctx) {
+            if self.screen == Screen::Source {
+                self.load_source(path);
+            }
+        }
+
+        egui::Panel::top("header")
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG)
+                    .inner_margin(egui::Margin::symmetric(24, 18)),
+            )
+            .show(root, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("pst2mailcow")
+                            .size(23.0)
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new("PST → mailcow/SOGo")
+                            .size(13.0)
+                            .color(MUTED),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                .size(12.0)
+                                .color(MUTED),
+                        );
+                    });
+                });
+                ui.add_space(14.0);
+                steps(ui, self.screen);
+            });
+
+        egui::Panel::bottom("footer")
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG)
+                    .inner_margin(egui::Margin::symmetric(24, 12)),
+            )
+            .show(root, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(dir) = &self.data_dir {
+                        ui.label(
+                            egui::RichText::new(format!("Daten: {}", dir.display()))
+                                .size(11.0)
+                                .color(MUTED),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.screen != Screen::Running && ui.button("Abbrechen").clicked() {
+                            self.screen = Screen::Source;
+                        }
+                    });
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG)
+                    .inner_margin(egui::Margin::symmetric(24, 18)),
+            )
+            .show(root, |ui| match self.screen {
+                Screen::Source => self.ui_source(ui),
+                Screen::Folders => self.ui_folders(ui),
+                Screen::Target => self.ui_target(ui),
+                Screen::Review => self.ui_review(ui),
+                Screen::Running => self.ui_running(ui),
+                Screen::Report => self.ui_report(ui),
+            });
+    }
+}
+
+impl App {
+    fn ui_source(&mut self, ui: &mut egui::Ui) {
+        section_title(
+            ui,
+            "Quelldatei wählen",
+            "Outlook-PST oder OST, ausschließlich lesend geöffnet.",
+        );
+        card(ui, |ui| {
+            if let Some(path) = &self.source {
+                ui.label(
+                    egui::RichText::new(path.file_name().unwrap_or_default().to_string_lossy())
+                        .size(18.0)
+                        .strong(),
+                );
+                ui.label(
+                    egui::RichText::new(path.display().to_string())
+                        .size(12.0)
+                        .color(MUTED),
+                );
+                ui.add_space(8.0);
+                if let Some(scan) = &self.scan {
+                    ui.horizontal_wrapped(|ui| {
+                        stat(ui, "Elemente", &scan.items.len().to_string());
+                        stat(ui, "Ordner", &count_folders(&scan.folders).to_string());
+                        stat(ui, "Größe", &format_bytes(scan.file_size));
+                        stat(ui, "Store", &scan.store_name);
+                    });
+                }
+            } else {
+                ui.label(
+                    egui::RichText::new("Noch keine Datei ausgewählt.")
+                        .size(15.0)
+                        .color(MUTED),
+                );
+                ui.label(
+                    egui::RichText::new("Datei hierher ziehen oder unten auswählen.")
+                        .size(13.0)
+                        .color(MUTED),
+                );
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.button("PST/OST auswählen …").clicked() {
+                    self.pick_source();
+                }
+                if self.source.is_some() && ui.button("Neu einlesen").clicked() {
+                    if let Some(path) = self.source.clone() {
+                        self.load_source(path);
+                    }
+                }
+            });
+        });
+
+        if let Some(error) = &self.scan_error {
+            ui.add_space(12.0);
+            banner(ui, error, BAD);
+        }
+        if !self.warnings.is_empty() {
+            ui.add_space(8.0);
+            for warning in &self.warnings {
+                ui.label(
+                    egui::RichText::new(format!("· {warning}"))
+                        .size(12.0)
+                        .color(WARN),
+                );
+            }
+        }
+
+        ui.add_space(18.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(
+                    self.scan.is_some(),
+                    egui::Button::new("Weiter zu den Ordnern  →"),
+                )
+                .clicked()
+            {
+                self.screen = Screen::Folders;
+            }
+        });
+    }
+
+    fn ui_folders(&mut self, ui: &mut egui::Ui) {
+        section_title(
+            ui,
+            "Ordner auswählen",
+            "Nur markierte Ordner und ihre Unterordner werden importiert.",
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Alle auswählen").clicked() {
+                for node in &mut self.nodes {
+                    node.set_selected(true);
+                }
+            }
+            if ui.button("Keine auswählen").clicked() {
+                for node in &mut self.nodes {
+                    node.set_selected(false);
+                }
+            }
+            let selected = self
+                .nodes
+                .iter()
+                .map(SelectNode::selected_count)
+                .sum::<usize>();
+            ui.label(
+                egui::RichText::new(format!("{selected} Ordner markiert"))
+                    .size(12.0)
+                    .color(MUTED),
+            );
+        });
+        ui.add_space(8.0);
+        card(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(430.0)
+                .show(ui, |ui| {
+                    if self.nodes.is_empty() {
+                        ui.label("Keine Ordner gefunden.");
+                    }
+                    for node in &mut self.nodes {
+                        folder_node(ui, node);
+                    }
+                });
+        });
+
+        ui.add_space(12.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Weiter zum Ziel  →").clicked() {
+                self.recompute_plan();
+                self.screen = Screen::Target;
+            }
+            if ui.button("← Zurück").clicked() {
+                self.screen = Screen::Source;
+            }
+        });
+    }
+
+    fn ui_target(&mut self, ui: &mut egui::Ui) {
+        section_title(
+            ui,
+            "Zielkonto",
+            "IMAP für E-Mail, CalDAV/CardDAV für Termine und Kontakte.",
+        );
+        egui::ScrollArea::vertical().max_height(500.0).show(ui, |ui| {
+            card(ui, |ui| {
+                ui.label(egui::RichText::new("IMAP").strong().size(15.0));
+                ui.add_space(6.0);
+                egui::Grid::new("imap_grid")
+                    .num_columns(2)
+                    .spacing([18.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Host");
+                        ui.text_edit_singleline(&mut self.target.host);
+                        ui.end_row();
+                        ui.label("Port");
+                        ui.add(egui::TextEdit::singleline(&mut self.target.port).desired_width(90.0));
+                        ui.end_row();
+                        ui.label("TLS");
+                        ui.checkbox(&mut self.target.tls, "Implizites TLS (993)");
+                        ui.end_row();
+                        ui.label("Benutzer");
+                        ui.text_edit_singleline(&mut self.target.user);
+                        ui.end_row();
+                        ui.label("Passwort");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.target.password)
+                                .password(true)
+                                .desired_width(320.0),
+                        );
+                        ui.end_row();
+                    });
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Für SOGo ein App-Passwort mit DAV-Zugriff verwenden. Das Passwort bleibt nur im Arbeitsspeicher.",
+                    )
+                    .size(11.0)
+                    .color(MUTED),
+                );
+            });
+
+            ui.add_space(12.0);
+            card(ui, |ui| {
+                ui.label(egui::RichText::new("SOGo / DAV").strong().size(15.0));
+                ui.add_space(6.0);
+                egui::Grid::new("dav_grid")
+                    .num_columns(2)
+                    .spacing([18.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("SOGo-Basis");
+                        ui.text_edit_singleline(&mut self.target.dav_host);
+                        ui.end_row();
+                        ui.label("Kalender-URL");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.target.calendar_url)
+                                .desired_width(460.0),
+                        );
+                        ui.end_row();
+                        ui.label("Kontakt-URL");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.target.contacts_url)
+                                .desired_width(460.0),
+                        );
+                        ui.end_row();
+                    });
+                ui.add_space(6.0);
+                if ui.button("SOGo-URLs aus Basis und Benutzer erzeugen").clicked() {
+                    self.target.calendar_url.clear();
+                    self.target.contacts_url.clear();
+                    self.target.apply_sogo_defaults();
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "Beispiel: https://mail.example.de  →  /SOGo/dav/benutzer@example.de/Calendar/personal/",
+                    )
+                    .size(11.0)
+                    .color(MUTED),
+                );
+            });
+        });
+
+        let errors = self.target.validate();
+        if !errors.is_empty() {
+            ui.add_space(8.0);
+            for error in &errors {
+                ui.label(
+                    egui::RichText::new(format!("· {error}"))
+                        .size(12.0)
+                        .color(WARN),
+                );
+            }
+        }
+
+        ui.add_space(12.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(errors.is_empty(), egui::Button::new("Plan prüfen  →"))
+                .clicked()
+            {
+                self.recompute_plan();
+                self.screen = Screen::Review;
+            }
+            if ui.button("← Zurück").clicked() {
+                self.screen = Screen::Folders;
+            }
+        });
+    }
+
+    fn ui_review(&mut self, ui: &mut egui::Ui) {
+        section_title(
+            ui,
+            "Plan prüfen",
+            "Ein letzter Blick, dann startet der Import. Abgebrochene Läufe werden fortgesetzt.",
+        );
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                stat(ui, "Gesamt", &self.plan_total.to_string());
+                stat(ui, "E-Mail", &self.plan_mail.to_string());
+                stat(ui, "Termine", &self.plan_cal.to_string());
+                stat(ui, "Kontakte", &self.plan_contacts.to_string());
+                stat(ui, "Daten", &format_bytes(self.plan_bytes));
+            });
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "Ziel: {}@{} · {}",
+                    self.target.user, self.target.host, self.target.calendar_url
+                ))
+                .size(12.0)
+                .color(MUTED),
+            );
+        });
+
+        if self.plan_total == 0 {
+            ui.add_space(12.0);
+            banner(ui, "Der Plan ist leer. Bitte Ordner auswählen.", WARN);
+        }
+        if !self.warnings.is_empty() {
+            ui.add_space(10.0);
+            for warning in self.warnings.iter().take(10) {
+                ui.label(
+                    egui::RichText::new(format!("· {warning}"))
+                        .size(12.0)
+                        .color(WARN),
+                );
+            }
+        }
+
+        ui.add_space(14.0);
+        card(ui, |ui| {
+            ui.label(egui::RichText::new("Was passiert?").strong());
+            ui.label("• E-Mails werden per IMAP APPEND in die passenden Ordner geschrieben.");
+            ui.label("• Termine werden als iCalendar, Kontakte als vCard 3.0 per HTTPS abgelegt.");
+            ui.label("• Vorhandene Zielobjekte werden nicht überschrieben.");
+            ui.label("• Ein Journal ermöglicht das Fortsetzen nach Abbruch.");
+        });
+
+        if let Some(error) = &self.run_error {
+            ui.add_space(10.0);
+            banner(ui, error, BAD);
+        }
+
+        ui.add_space(14.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(
+                    self.plan_total > 0,
+                    egui::Button::new(egui::RichText::new("Migration starten").strong()),
+                )
+                .clicked()
+            {
+                self.start_run(ui.ctx());
+            }
+            if ui.button("← Zurück").clicked() {
+                self.screen = Screen::Target;
+            }
+        });
+    }
+
+    fn ui_running(&mut self, ui: &mut egui::Ui) {
+        section_title(ui, "Import läuft", "Bitte das Fenster geöffnet lassen.");
+        let fraction = if self.progress_total == 0 {
+            0.0
+        } else {
+            (self.progress_done as f32 / self.progress_total as f32).clamp(0.0, 1.0)
+        };
+        card(ui, |ui| {
+            ui.label(
+                egui::RichText::new(&self.current_target)
+                    .size(14.0)
+                    .strong(),
+            );
+            ui.add_space(8.0);
+            ui.add(
+                egui::ProgressBar::new(fraction)
+                    .desired_width(ui.available_width())
+                    .show_percentage(),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} von {} Elementen",
+                    self.progress_done, self.progress_total
+                ))
+                .size(12.0)
+                .color(MUTED),
+            );
+        });
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .stick_to_bottom(true)
+                .max_height(300.0)
+                .show(ui, |ui| {
+                    for line in self.log.iter().rev().take(40).rev() {
+                        ui.label(egui::RichText::new(line).size(11.0).color(MUTED));
+                    }
+                });
+        });
+    }
+
+    fn ui_report(&mut self, ui: &mut egui::Ui) {
+        section_title(ui, "Ergebnis", "Zusammenfassung des Laufs.");
+        if let Some(error) = &self.run_error {
+            banner(ui, error, BAD);
+            ui.add_space(12.0);
+        }
+        if let Some(report) = &self.report {
+            card(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    stat(ui, "Geschrieben", &report.outcome.written.to_string());
+                    stat(ui, "Verifiziert", &report.outcome.verified.to_string());
+                    stat(ui, "Übersprungen", &report.outcome.skipped.to_string());
+                    stat(ui, "Fehler", &report.outcome.failed.to_string());
+                    stat(ui, "Daten", &format_bytes(report.outcome.bytes));
+                });
+                if report.failed > 0 || report.pending > 0 {
+                    ui.add_space(8.0);
+                    banner(
+                        ui,
+                        "Der Lauf bleibt offen. Beim nächsten Start werden nur offene und fehlerhafte Elemente erneut versucht.",
+                        WARN,
+                    );
+                }
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Journal: {} gesamt · {} offen · {} geschrieben · {} verifiziert · {} übersprungen · {} Fehler",
+                        report.total,
+                        report.pending,
+                        report.done,
+                        report.verified,
+                        report.skipped,
+                        report.failed
+                    ))
+                    .size(12.0)
+                    .color(MUTED),
+                );
+            });
+            if !report.failures.is_empty() {
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("Fehler").strong().color(BAD));
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        for (source, code, detail) in report.failures.iter().take(100) {
+                            ui.label(format!("{source}: {code} {detail}"));
+                        }
+                    });
+            }
+            if !report.outcome.warnings.is_empty() {
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("Hinweise").strong().color(WARN));
+                egui::ScrollArea::vertical()
+                    .max_height(140.0)
+                    .show(ui, |ui| {
+                        for warning in report.outcome.warnings.iter().take(100) {
+                            ui.label(egui::RichText::new(warning).size(11.0).color(MUTED));
+                        }
+                    });
+            }
+            ui.add_space(10.0);
+            if ui.button("Datenordner öffnen").clicked() {
+                open_folder(&report.journal_path);
+            }
+        }
+
+        ui.add_space(16.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Neue Migration").clicked() {
+                self.screen = Screen::Source;
+                self.report = None;
+                self.run_error = None;
+                self.log.clear();
+                self.progress_done = 0;
+            }
+            if ui.button("Zur Ordnerauswahl").clicked() {
+                self.screen = Screen::Folders;
+            }
+        });
+    }
+}
+
+fn configure(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = BG;
+    visuals.window_fill = BG;
+    visuals.extreme_bg_color = egui::Color32::from_rgb(11, 13, 16);
+    visuals.faint_bg_color = CARD;
+    visuals.selection.bg_fill = ACCENT;
+    visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
+    visuals.widgets.noninteractive.bg_fill = CARD;
+    visuals.widgets.noninteractive.bg_stroke =
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(45, 49, 58));
+    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(36, 40, 48);
+    visuals.widgets.inactive.fg_stroke =
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(225, 230, 238));
+    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(44, 49, 60);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+    visuals.widgets.active.bg_fill = ACCENT;
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::BLACK);
+    visuals.window_corner_radius = egui::CornerRadius::same(12);
+    ctx.set_visuals(visuals);
+
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = egui::vec2(10.0, 9.0);
+        style.spacing.button_padding = egui::vec2(14.0, 8.0);
+        style.spacing.interact_size.y = 30.0;
+        style.text_styles.insert(
+            egui::TextStyle::Heading,
+            egui::FontId::new(22.0, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Body,
+            egui::FontId::new(14.0, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Button,
+            egui::FontId::new(14.0, egui::FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Small,
+            egui::FontId::new(11.0, egui::FontFamily::Proportional),
+        );
+    });
+}
+
+fn section_title(ui: &mut egui::Ui, title: &str, subtitle: &str) {
+    ui.label(egui::RichText::new(title).size(21.0).strong());
+    ui.label(egui::RichText::new(subtitle).size(12.5).color(MUTED));
+    ui.add_space(12.0);
+}
+
+fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::NONE
+        .fill(CARD)
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(42, 46, 55)))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+}
+
+fn stat(ui: &mut egui::Ui, label: &str, value: &str) {
+    egui::Frame::NONE
+        .fill(egui::Color32::from_rgb(20, 23, 28))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(label).size(10.5).color(MUTED));
+                ui.label(egui::RichText::new(value).size(15.0).strong());
+            });
+        });
+}
+
+fn banner(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+    egui::Frame::NONE
+        .fill(color.gamma_multiply(0.12))
+        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.5)))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).size(12.5).color(color));
+        });
+}
+
+fn steps(ui: &mut egui::Ui, current: Screen) {
+    let steps = [
+        (Screen::Source, "Quelle"),
+        (Screen::Folders, "Ordner"),
+        (Screen::Target, "Ziel"),
+        (Screen::Review, "Prüfen"),
+        (Screen::Running, "Import"),
+        (Screen::Report, "Ergebnis"),
+    ];
+    let current_index = steps.iter().position(|(s, _)| *s == current).unwrap_or(0);
+    ui.horizontal(|ui| {
+        for (index, (_, label)) in steps.iter().enumerate() {
+            let done = index < current_index;
+            let active = index == current_index;
+            let color = if active {
+                ACCENT
+            } else if done {
+                OK
+            } else {
+                MUTED
+            };
+            let text = if done {
+                format!("✓ {label}")
+            } else {
+                format!("{}  {label}", index + 1)
+            };
+            ui.label(egui::RichText::new(text).size(12.0).color(color).strong());
+            if index < steps.len() - 1 {
+                ui.label(egui::RichText::new("—").size(11.0).color(MUTED));
+            }
+        }
+    });
+}
+
+fn folder_node(ui: &mut egui::Ui, node: &mut SelectNode) {
+    ui.horizontal(|ui| {
+        let mut selected = node.selected;
+        if ui.checkbox(&mut selected, "").changed() {
+            node.set_selected(selected);
+        }
+        ui.label(egui::RichText::new(&node.name).size(13.5).strong());
+        ui.label(
+            egui::RichText::new(format!("{} · {}", node.kind, node.item_count))
+                .size(10.5)
+                .color(MUTED),
+        );
+        if node.byte_size > 0 {
+            ui.label(
+                egui::RichText::new(format_bytes(node.byte_size))
+                    .size(10.5)
+                    .color(MUTED),
+            );
+        }
+    });
+    if !node.children.is_empty() {
+        ui.indent(&node.path, |ui| {
+            for child in &mut node.children {
+                folder_node(ui, child);
+            }
+        });
+    }
+}
+
+fn dropped_pst(ctx: &egui::Context) -> Option<PathBuf> {
+    let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+    dropped
+        .into_iter()
+        .map(|file| file.path().to_path_buf())
+        .find(|path| {
+            path.extension()
+                .map(|e| {
+                    let e = e.to_string_lossy().to_ascii_lowercase();
+                    e == "pst" || e == "ost"
+                })
+                .unwrap_or(false)
+        })
+}
+
+fn count_folders(folders: &[ScannedFolder]) -> usize {
+    folders.iter().map(|f| 1 + count_folders(&f.children)).sum()
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn hash_source(path: &Path) -> Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    let read = file.read(&mut buffer)?;
+    hasher.update(&buffer[..read]);
+    let meta = file.metadata()?;
+    hasher.update(meta.len().to_le_bytes());
+    if let Ok(modified) = meta.modified() {
+        if let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH) {
+            hasher.update(duration.as_secs().to_le_bytes());
+        }
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn open_folder(file: &Path) {
+    let dir = file.parent().unwrap_or(file);
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("explorer").arg(dir).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(dir).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+}
+
+fn run_worker(
+    plan: p2m_core::domain::MigrationPlan,
+    config: RunConfig,
+    source: PathBuf,
+    source_hash: String,
+    journal_path: PathBuf,
+    tx: mpsc::Sender<Msg>,
+    ctx: egui::Context,
+) -> Result<RunReport> {
+    let reader = PstReader::open(&source)?;
+    let imap_cfg = config
+        .imap
+        .as_ref()
+        .ok_or_else(|| Error::new(ErrorCode::ConfigInvalid, "IMAP-Konfiguration fehlt"))?;
+    let dav_cfg = config
+        .dav
+        .as_ref()
+        .ok_or_else(|| Error::new(ErrorCode::ConfigInvalid, "DAV-Konfiguration fehlt"))?;
+    let mut imap = ImapTarget::connect(
+        &imap_cfg.host,
+        imap_cfg.port,
+        imap_cfg.tls,
+        &imap_cfg.user,
+        &imap_cfg.password,
+    )?;
+    let mut dav = DavTarget::new(&dav_cfg.user, &dav_cfg.password);
+    let journal = Journal::open_or_resume(
+        &journal_path,
+        &source.to_string_lossy(),
+        &source_hash,
+        &config.target_key(),
+    )?;
+    let pairs: Vec<_> = plan
+        .items
+        .iter()
+        .map(|i| (i.source.clone(), i.target.clone()))
+        .collect();
+    let scan = ScanResult {
+        folders: plan.folders.clone(),
+        ..Default::default()
+    };
+    journal.import_scan(&scan, &pairs)?;
+    journal.integrity_check()?;
+    let total = plan.items.len();
+
+    let mut progress = |event: ProgressEvent| {
+        let _ = tx.send(Msg::Progress(event));
+        ctx.request_repaint();
+    };
+    let mut engine = Engine {
+        plan: &plan,
+        journal: journal.clone(),
+        source: &reader as &dyn ItemSource,
+        renderer: &StandardRenderer,
+        mail: &mut imap as &mut dyn MailSink,
+        dav: &mut dav as &mut dyn DavSink,
+        verify_percent: config.verify_percent.min(100),
+        stop_on_error: false,
+    };
+    let outcome = engine.run(&mut progress)?;
+    // Keep the run open after failures so the next start resumes it and
+    // retries only the failed/pending items instead of duplicating successes.
+    if outcome.failed == 0 {
+        journal.finish()?;
+    }
+    let summary = journal.summary()?;
+    let failures = journal.failures()?;
+    Ok(RunReport {
+        outcome,
+        total,
+        pending: summary.pending,
+        done: summary.done,
+        verified: summary.verified,
+        skipped: summary.skipped,
+        failed: summary.failed,
+        failures,
+        journal_path,
+    })
+}

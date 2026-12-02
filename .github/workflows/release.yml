@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Static CRT
+        shell: pwsh
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> $env:GITHUB_ENV
+
+      - name: Build
+        run: |
+          cargo build --release --locked -p p2m-app --target x86_64-pc-windows-msvc
+          cargo build --release --locked -p p2m-cli --target x86_64-pc-windows-msvc
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "pst2mailcow-${{ github.ref_name }}-windows-x64"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/pst2mailcow.exe $out/
+          Copy-Item target/x86_64-pc-windows-msvc/release/p2m.exe $out/
+          Copy-Item README.md, config.example.json, LICENSE-MIT, LICENSE-APACHE $out/
+          Compress-Archive -Path "$out/*" -DestinationPath "$out.zip"
+
+      - name: Upload release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: pst2mailcow-${{ github.ref_name }}-windows-x64.zip
+          generate_release_notes: true
+          fail_on_unmatched_files: true

@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+    tags-ignore: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux · fmt, test, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System libraries (egui/eframe)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
+            libgl1-mesa-dev libegl1-mesa-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Build CLI
+        run: cargo build --release --locked -p p2m-cli
+
+      - name: Build GUI
+        run: cargo build --release --locked -p p2m-app
+
+  windows:
+    name: Windows · portable build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Static CRT
+        shell: pwsh
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> $env:GITHUB_ENV
+
+      - name: Build portable app and CLI
+        run: |
+          cargo build --release --locked -p p2m-app --target x86_64-pc-windows-msvc
+          cargo build --release --locked -p p2m-cli --target x86_64-pc-windows-msvc
+
+      - name: Smoke test CLI
+        run: target\x86_64-pc-windows-msvc\release\p2m.exe --help
+
+      - name: Upload portable binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: pst2mailcow-windows-x64
+          path: |
+            target/x86_64-pc-windows-msvc/release/pst2mailcow.exe
+            target/x86_64-pc-windows-msvc/release/p2m.exe
+            README.md
+            config.example.json
+            LICENSE-MIT
+            LICENSE-APACHE
+          if-no-files-found: error

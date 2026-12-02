@@ -1,0 +1,19 @@
+[package]
+name = "p2m-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "p2m"
+path = "src/main.rs"
+
+[dependencies]
+p2m-core = { path = "../p2m-core" }
+p2m-pst = { path = "../p2m-pst" }
+p2m-formats = { path = "../p2m-formats" }
+p2m-targets = { path = "../p2m-targets" }
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true

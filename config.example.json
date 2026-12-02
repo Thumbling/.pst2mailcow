@@ -1,0 +1,28 @@
+{
+  "source": "C:\\Mail\\archiv.pst",
+  "imap": {
+    "host": "mail.example.de",
+    "port": 993,
+    "user": "benutzer@example.de",
+    "password": "BITTE-DURCH-APP-PASSWORT-ERSETZEN",
+    "tls": true
+  },
+  "dav": {
+    "base_url": "https://mail.example.de",
+    "calendar_url": "https://mail.example.de/SOGo/dav/benutzer@example.de/Calendar/personal/",
+    "contacts_url": "https://mail.example.de/SOGo/dav/benutzer@example.de/Contacts/personal/",
+    "user": "benutzer@example.de",
+    "password": "BITTE-DURCH-APP-PASSWORT-ERSETZEN"
+  },
+  "include": [],
+  "exclude": [
+    "Sync Issues",
+    "Synchronisierungsprobleme",
+    "Aufgaben",
+    "Tasks",
+    "Notizen",
+    "Notes"
+  ],
+  "dry_run": false,
+  "verify_percent": 0
+}

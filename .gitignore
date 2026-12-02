@@ -1,0 +1,14 @@
+/target
+/pst2mailcow-data
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+config.local.json
+**/*.pst
+!fixtures/**/*.pst
+**/*.ost
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
