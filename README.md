@@ -93,13 +93,15 @@ Die Anwendung ist vollständig in Rust geschrieben. Es gibt keinen Installer, ke
 
 ## Änderungen seit v0.1.0
 
-- **PST-202:** Ein fehlender Nachrichtenknoten wird als Elementfehler behandelt, nicht als struktureller PST-Schaden. Der Lauf schreibt die übrigen Elemente weiter und kann fehlerhafte Elemente beim nächsten Lauf erneut versuchen.
-- **Termine ohne Sub-Node-Tree:** Der lokale `outlook-pst`-Patch öffnet Nachrichten mit `bidSub = 0` mit leerer Empfänger-/Anhangsliste; ein sieben Termine umfassendes Fixture deckt den Fall im Reader und im E2E-Test ab.
-- **Scan-Hinweise:** Kann die PST weniger Elemente liefern als angekündigt oder Elemente nicht öffnen, erscheint ein Hinweis in GUI und CLI statt eines stillen Überspringens.
-- **SOGo-URLs:** GUI und CLI erzeugen fehlende Kalender-/Kontakt-URLs aus `base_url` und `user`. Die GUI aktualisiert die URLs live, wenn Basis oder Benutzer geändert werden. Eigene URLs bleiben erhalten; „SOGo-URLs neu erzeugen“ stellt die automatische Ableitung wieder her.
-- **Basis-URL-Varianten:** `https://mail.example.de`, `https://mail.example.de/SOGo`, `/SOGo/dav` und Reverse-Proxy-Prefixe wie `/mail` führen ohne doppelte `/SOGo`-Segmente zu denselben persönlichen Collections.
-- **Dateisperre:** Eine gesperrte oder nicht lesbare Quelle wird als `PST-101` gemeldet; eine fehlende Datei wird nicht mehr als Strukturschaden ausgegeben.
-- **Dokumentation:** README, Konfigurationsbeispiel, Drittanbieterhinweise und Changelog beschreiben den aktuellen Stand. Die 55 automatisierten Tests sind weiterhin grün.
+Die vollständige Liste steht im [Changelog](CHANGELOG.md). Kurz:
+
+- **PST-202:** Ein fehlender Nachrichtenknoten wird als Elementfehler behandelt, nicht als struktureller PST-Schaden. Der Lauf schreibt die übrigen Elemente weiter.
+- **Termine ohne Sub-Node-Tree:** Der lokale `outlook-pst`-Patch öffnet Nachrichten mit `bidSub = 0`; ein sieben Termine umfassendes Fixture deckt den Fall ab.
+- **Scan-Hinweise:** Nicht lesbare oder fehlende Elemente werden in GUI und CLI gemeldet statt still übersprungen.
+- **SOGo-URLs:** GUI und CLI erzeugen fehlende Collection-URLs aus Basis und Benutzer; Details unter [SOGo-URL-Ableitung](#sogo-url-ableitung).
+- **Dateisperre:** Eine gesperrte oder nicht lesbare Quelle wird als `PST-101` gemeldet.
+
+README, Konfigurationsbeispiel, Drittanbieterhinweise und Changelog beschreiben den aktuellen Stand. Die 55 automatisierten Tests sind grün.
 
 ---
 
@@ -242,7 +244,7 @@ Der GNU-Build benötigt MinGW-w64. Die GitHub-CI baut und testet auf Linux sowie
 6. **Migration starten.** Der Fortschritt zeigt Ordner, Elementzahl und Hinweise. Das Ergebnis nennt geschriebene, übersprungene und fehlgeschlagene Elemente.
 7. Bei Abbruch: Anwendung erneut starten, denselben Lauf konfigurieren; das Journal setzt bereits erledigte Elemente aus.
 
-> Die GUI speichert keine Passwörter. Nach dem Schließen sind sie aus dem Speicher entfernt.
+> Die GUI schreibt keine Passwörter auf den Datenträger; sie hält sie nur im Arbeitsspeicher. Ein sicheres Überschreiben des Arbeitsspeichers nach dem Schließen ist nicht garantiert.
 
 ---
 
@@ -335,7 +337,7 @@ Beispiel: [`config.example.json`](config.example.json)
 |------|-----------|
 | `source` | Pfad zur PST/OST. |
 | `imap` | IMAP-Zugang; `tls: true` bedeutet implizites TLS (993). |
-| `dav` | SOGo-Zugang. `base_url` und `user` genügen; die persönlichen Collection-URLs werden daraus erzeugt. |
+| `dav` | SOGo-Zugang. `base_url` und `user` genügen für die URL-Ableitung; das Passwort bleibt erforderlich. |
 | `dav.calendar_url` / `dav.contacts_url` | Optional. Explizit gesetzte URLs haben Vorrang und werden nicht überschrieben. |
 | `include` | Leer = alle nicht-systemischen Ordner. Sonst Präfixliste, z. B. `["Posteingang", "Kunden"]`. |
 | `exclude` | Präfixliste, die Vorrang vor `include` hat. |
