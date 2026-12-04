@@ -15,7 +15,7 @@ Liste lässt sich mit `cargo license` erzeugen.
 | hex | 0.4 | Hex-Kodierung | MIT OR Apache-2.0 |
 | io-imap | 0.12 | IMAP-Client | MIT OR Apache-2.0 |
 | jiff | 0.2 | Datum/Zeit | Unlicense OR MIT |
-| outlook-pst | 1.2 | PST/OST-Parser | MIT |
+| outlook-pst | 1.2.0 (vendored, gepatcht) | PST/OST-Parser | MIT |
 | rfd | 0.15 | Dateidialog | MIT |
 | rusqlite | 0.37 | SQLite-Journal | MIT |
 | serde | 1.0 | Serialisierung | MIT OR Apache-2.0 |
@@ -24,7 +24,7 @@ Liste lässt sich mit `cargo license` erzeugen.
 | thiserror | 2.0 | Fehlertypen | MIT OR Apache-2.0 |
 | unicode-normalization | 0.1 | NFC für Header | MIT OR Apache-2.0 |
 | ureq | 2.12 | HTTPS/DAV | MIT OR Apache-2.0 |
-| url | 2.5 | IMAP-URL | MIT OR Apache-2.0 |
+| url | 2.5 | URL-/SOGo-Pfad-Ableitung | MIT OR Apache-2.0 |
 | urlencoding | 2.1 | DAV-Pfade | MIT OR Apache-2.0 |
 | uuid | 1.18 | IDs (Reserve) | Apache-2.0 OR MIT |
 
@@ -33,7 +33,12 @@ Liste lässt sich mit `cargo license` erzeugen.
 - `rusqlite` bündelt SQLite (`bundled`); SQLite selbst ist gemeinfrei.
 - `eframe`/`egui` nutzen je nach Backend `glow` (OpenGL) oder `wgpu`.
   Es wird keine WebView und keine separate UI-Laufzeit benötigt.
-- `outlook-pst` wird unverändert als Bibliothek verwendet; die
-  PST-Dateiformat-Implementierung stammt nicht aus diesem Projekt.
+- `outlook-pst` 1.2.0 liegt unter `vendor/outlook-pst` und enthält genau einen
+  lokalen Patch: Nachrichten ohne Sub-Node-Tree (`bidSub = 0`, z. B. Termine
+  ohne Teilnehmer/Anhänge) werden mit leerer Empfänger-/Anhangsliste geöffnet.
+  Die PST-Dateiformat-Implementierung stammt von Microsoft (MIT). Im
+  Repository liegt die Lizenz unter `vendor/outlook-pst/LICENSE-MIT` und die
+  Begründung unter `vendor/outlook-pst/PATCH.md`; im Release-ZIP heißen dieselben
+  Dateien `LICENSE-outlook-pst-MIT` und `OUTLOOK-PST-PATCH.md`.
 - Für die Fenster-/TLS-Stacks gelten zusätzlich die Lizenzen der
   transitiven Abhängigkeiten (z. B. `rustls`, `windows`, `winit`).

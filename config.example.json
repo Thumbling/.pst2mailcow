@@ -9,8 +9,6 @@
   },
   "dav": {
     "base_url": "https://mail.example.de",
-    "calendar_url": "https://mail.example.de/SOGo/dav/benutzer@example.de/Calendar/personal/",
-    "contacts_url": "https://mail.example.de/SOGo/dav/benutzer@example.de/Contacts/personal/",
     "user": "benutzer@example.de",
     "password": "BITTE-DURCH-APP-PASSWORT-ERSETZEN"
   },

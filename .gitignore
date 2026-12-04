@@ -1,4 +1,5 @@
 /target
+/program
 /pst2mailcow-data
 *.sqlite3
 *.sqlite3-wal

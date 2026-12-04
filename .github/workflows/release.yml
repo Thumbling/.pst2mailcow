@@ -42,7 +42,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/pst2mailcow.exe $out/
           Copy-Item target/x86_64-pc-windows-msvc/release/p2m.exe $out/
-          Copy-Item README.md, config.example.json, THIRD_PARTY.md, LICENSE-MIT, LICENSE-APACHE $out/
+          Copy-Item README.md, CHANGELOG.md, config.example.json, THIRD_PARTY.md, LICENSE-MIT, LICENSE-APACHE $out/
+          Copy-Item vendor/outlook-pst/LICENSE-MIT $out/LICENSE-outlook-pst-MIT
+          Copy-Item vendor/outlook-pst/PATCH.md $out/OUTLOOK-PST-PATCH.md
           Compress-Archive -Path "$out/*" -DestinationPath "${out}.zip"
           $zipHash = (Get-FileHash "${out}.zip" -Algorithm SHA256).Hash.ToLower()
           $exeHash = (Get-FileHash "$out/pst2mailcow.exe" -Algorithm SHA256).Hash.ToLower()
