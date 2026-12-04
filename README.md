@@ -640,7 +640,7 @@ Basic Auth, deterministische Ressourcennamen. Vor dem PUT wird per GET geprüft,
 - **CI** (`.github/workflows/ci.yml`) läuft bei Pushes auf `main` und bei Pull Requests: Formatierung, Workspace-Tests, Linux-Build und der portable Windows-MSVC-Build mit statischer CRT.
 - **Release** (`.github/workflows/release.yml`) läuft bei einem `v*`-Tag: baut GUI und CLI, prüft `p2m.exe --help`, packt die EXEs mit README, Beispielkonfiguration, Changelog und Lizenzen in ein ZIP und veröffentlicht ZIP, Einzel-EXE und `SHA256SUMS.txt`.
 - Ab dem nächsten Release enthält das ZIP zusätzlich den Changelog sowie `LICENSE-outlook-pst-MIT` und `OUTLOOK-PST-PATCH.md` für den vendored Parser. Das bereits veröffentlichte v0.1.0-ZIP wurde vor diesen Workflow-Änderungen gebaut.
-- Ein neues Release wird erst nach der Live-Abnahme gegen einen echten mailcow-/SOGo-Server erstellt. Die lokalen Mock-Tests ersetzen diese Abnahme nicht.
+- Ein neues Release wird erst nach der noch ausstehenden Live-Abnahme gegen einen echten mailcow-/SOGo-Server erstellt. Die lokalen Mock-Tests ersetzen diese Abnahme nicht.
 
 ---
 
