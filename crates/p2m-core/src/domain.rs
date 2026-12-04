@@ -460,9 +460,13 @@ pub struct ImapConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DavConfig {
+    #[serde(default)]
     pub base_url: String,
+    #[serde(default)]
     pub calendar_url: String,
+    #[serde(default)]
     pub contacts_url: String,
+    #[serde(default)]
     pub user: String,
     pub password: String,
 }

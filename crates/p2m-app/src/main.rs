@@ -15,6 +15,7 @@ use p2m_core::engine::{RunOutcome, run_migration};
 use p2m_core::error::{Error, ErrorCode, Result};
 use p2m_core::journal::Journal;
 use p2m_core::plan::build_plan;
+use p2m_core::sogo;
 use p2m_formats::StandardRenderer;
 use p2m_pst::reader::PstReader;
 use p2m_targets::dav::DavTarget;
@@ -112,7 +113,10 @@ struct TargetForm {
     dav_host: String,
     calendar_url: String,
     contacts_url: String,
-    defaults_generated: bool,
+    base_auto: bool,
+    calendar_auto: bool,
+    contacts_auto: bool,
+    url_error: Option<String>,
 }
 
 impl Default for TargetForm {
@@ -126,45 +130,46 @@ impl Default for TargetForm {
             dav_host: String::new(),
             calendar_url: String::new(),
             contacts_url: String::new(),
-            defaults_generated: false,
+            base_auto: true,
+            calendar_auto: true,
+            contacts_auto: true,
+            url_error: None,
         }
     }
 }
 
 impl TargetForm {
-    /// Fill the DAV host and collection URLs from the IMAP host and user.
-    /// Existing values are never overwritten, so custom SOGo paths survive.
+    /// Keep the DAV base in sync with the IMAP host and derive both collection
+    /// URLs from the base and user. A manually edited base or collection URL
+    /// turns the automatic mode off for that field.
     fn prepare_defaults(&mut self) {
-        if self.defaults_generated {
+        if !self.host.trim().is_empty() && (self.dav_host.trim().is_empty() || self.base_auto) {
+            self.dav_host = sogo_base_from_imap_host(&self.host);
+            self.base_auto = true;
+        }
+        if !self.calendar_auto && !self.contacts_auto {
+            self.url_error = None;
             return;
         }
-        if self.dav_host.trim().is_empty() && !self.host.trim().is_empty() {
-            let host = self
-                .host
-                .trim()
-                .trim_start_matches("https://")
-                .trim_start_matches("http://");
-            self.dav_host = format!("https://{host}");
-        }
-        self.apply_sogo_defaults();
-        self.defaults_generated =
-            !self.calendar_url.trim().is_empty() && !self.contacts_url.trim().is_empty();
-    }
-
-    fn apply_sogo_defaults(&mut self) {
-        if self.dav_host.trim().is_empty() {
-            return;
-        }
-        let base = self.dav_host.trim().trim_end_matches('/');
-        let user = self.user.trim();
-        if user.is_empty() {
-            return;
-        }
-        if self.calendar_url.trim().is_empty() {
-            self.calendar_url = format!("{base}/SOGo/dav/{user}/Calendar/personal/");
-        }
-        if self.contacts_url.trim().is_empty() {
-            self.contacts_url = format!("{base}/SOGo/dav/{user}/Contacts/personal/");
+        match sogo::personal_collection_urls(&self.dav_host, &self.user) {
+            Ok(urls) => {
+                if self.calendar_auto {
+                    self.calendar_url = urls.calendar;
+                }
+                if self.contacts_auto {
+                    self.contacts_url = urls.contacts;
+                }
+                self.url_error = None;
+            }
+            Err(error) => {
+                if self.calendar_auto {
+                    self.calendar_url.clear();
+                }
+                if self.contacts_auto {
+                    self.contacts_url.clear();
+                }
+                self.url_error = Some(error.message);
+            }
         }
     }
 
@@ -182,11 +187,22 @@ impl TargetForm {
         if self.password.is_empty() {
             errors.push("Passwort fehlt".to_string());
         }
-        if !self.calendar_url.starts_with("https://") {
+        if self.calendar_url.trim().is_empty() {
+            if self.url_error.is_none() || !self.calendar_auto {
+                errors.push("Kalender-URL fehlt (SOGo-Basis und Benutzer prüfen)".to_string());
+            }
+        } else if !self.calendar_url.starts_with("https://") {
             errors.push("Kalender-URL muss mit https:// beginnen".to_string());
         }
-        if !self.contacts_url.starts_with("https://") {
+        if self.contacts_url.trim().is_empty() {
+            if self.url_error.is_none() || !self.contacts_auto {
+                errors.push("Kontakt-URL fehlt (SOGo-Basis und Benutzer prüfen)".to_string());
+            }
+        } else if !self.contacts_url.starts_with("https://") {
             errors.push("Kontakt-URL muss mit https:// beginnen".to_string());
+        }
+        if let Some(error) = &self.url_error {
+            errors.push(format!("SOGo-URLs: {error}"));
         }
         errors
     }
@@ -247,6 +263,12 @@ struct LayoutProbe {
     target_back: Option<egui::Rect>,
     imap_card: Option<egui::Rect>,
     dav_card: Option<egui::Rect>,
+    target_host: Option<egui::Rect>,
+    target_user: Option<egui::Rect>,
+    target_base: Option<egui::Rect>,
+    target_calendar: Option<egui::Rect>,
+    target_contacts: Option<egui::Rect>,
+    target_sogo_button: Option<egui::Rect>,
     review_start: Option<egui::Rect>,
     report_new: Option<egui::Rect>,
     report_folders: Option<egui::Rect>,
@@ -260,6 +282,7 @@ struct App {
     nodes: Vec<SelectNode>,
     target: TargetForm,
     warnings: Vec<String>,
+    scan_warnings: Vec<String>,
 
     plan_total: usize,
     plan_mail: usize,
@@ -298,6 +321,7 @@ impl App {
             nodes: Vec::new(),
             target: TargetForm::default(),
             warnings: Vec::new(),
+            scan_warnings: Vec::new(),
             plan_total: 0,
             plan_mail: 0,
             plan_cal: 0,
@@ -332,10 +356,13 @@ impl App {
         match PstReader::open(&path).and_then(|reader| reader.scan()) {
             Ok(scan) => {
                 self.nodes = scan.folders.iter().map(SelectNode::from_folder).collect();
+                self.scan_warnings = scan.warnings.clone();
                 self.warnings = scan.warnings.clone();
                 self.scan = Some(scan);
             }
             Err(error) => {
+                self.scan_warnings.clear();
+                self.warnings.clear();
                 self.scan_error = Some(format!("{}: {}", error.code.as_str(), error.message));
             }
         }
@@ -360,6 +387,7 @@ impl App {
     }
 
     fn review_plan(&mut self) -> bool {
+        self.target.prepare_defaults();
         if !self.target.validate().is_empty() {
             return false;
         }
@@ -377,7 +405,7 @@ impl App {
     }
 
     fn recompute_plan(&mut self) {
-        self.warnings.clear();
+        self.warnings = self.scan_warnings.clone();
         self.plan_total = 0;
         self.plan_mail = 0;
         self.plan_cal = 0;
@@ -430,6 +458,7 @@ impl App {
     }
 
     fn start_run(&mut self, ctx: &egui::Context) {
+        self.target.prepare_defaults();
         let validation_errors = self.target.validate();
         if !validation_errors.is_empty() {
             self.fail_start(
@@ -720,6 +749,10 @@ impl App {
         if let Some(error) = &self.scan_error {
             ui.add_space(12.0);
             banner(ui, error, BAD);
+            if let Some(hint) = error_help(error) {
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(hint).size(12.0).color(MUTED));
+            }
         }
         if !self.warnings.is_empty() {
             ui.add_space(8.0);
@@ -914,7 +947,8 @@ impl App {
                 .spacing([14.0, 8.0])
                 .show(ui, |ui| {
                     ui.label("Host");
-                    ui.text_edit_singleline(&mut self.target.host);
+                    let host = ui.text_edit_singleline(&mut self.target.host);
+                    self.layout.target_host = Some(host.rect);
                     ui.end_row();
                     ui.label("Port");
                     ui.add(egui::TextEdit::singleline(&mut self.target.port).desired_width(90.0));
@@ -923,7 +957,8 @@ impl App {
                     ui.checkbox(&mut self.target.tls, "Implizites TLS (993)");
                     ui.end_row();
                     ui.label("Benutzer");
-                    ui.text_edit_singleline(&mut self.target.user);
+                    let user = ui.text_edit_singleline(&mut self.target.user);
+                    self.layout.target_user = Some(user.rect);
                     ui.end_row();
                     ui.label("Passwort");
                     ui.add(
@@ -954,34 +989,64 @@ impl App {
                 .spacing([14.0, 8.0])
                 .show(ui, |ui| {
                     ui.label("SOGo-Basis");
-                    ui.text_edit_singleline(&mut self.target.dav_host);
+                    let base = ui.text_edit_singleline(&mut self.target.dav_host);
+                    self.layout.target_base = Some(base.rect);
+                    if base.changed() {
+                        self.target.base_auto = false;
+                    }
                     ui.end_row();
                     ui.label("Kalender-URL");
-                    ui.add(
+                    let calendar = ui.add(
                         egui::TextEdit::singleline(&mut self.target.calendar_url)
                             .desired_width(300.0),
                     );
+                    self.layout.target_calendar = Some(calendar.rect);
+                    if calendar.changed() {
+                        self.target.calendar_auto = false;
+                    }
                     ui.end_row();
                     ui.label("Kontakt-URL");
-                    ui.add(
+                    let contacts = ui.add(
                         egui::TextEdit::singleline(&mut self.target.contacts_url)
                             .desired_width(300.0),
                     );
+                    self.layout.target_contacts = Some(contacts.rect);
+                    if contacts.changed() {
+                        self.target.contacts_auto = false;
+                    }
                     ui.end_row();
                 });
             ui.add_space(6.0);
-            if ui
-                .button("SOGo-URLs aus Basis und Benutzer erzeugen")
-                .clicked()
-            {
-                self.target.calendar_url.clear();
-                self.target.contacts_url.clear();
-                self.target.defaults_generated = false;
+            let sogo_button = ui.button("SOGo-URLs neu erzeugen");
+            self.layout.target_sogo_button = Some(sogo_button.rect);
+            if sogo_button.clicked() {
+                self.target.calendar_auto = true;
+                self.target.contacts_auto = true;
                 self.target.prepare_defaults();
+            }
+            let auto_state = match (self.target.calendar_auto, self.target.contacts_auto) {
+                (true, true) => "Beide URLs folgen automatisch aus SOGo-Basis und Benutzer.",
+                (true, false) => {
+                    "Kalender-URL folgt automatisch; Kontakt-URL ist manuell überschrieben."
+                }
+                (false, true) => {
+                    "Kontakt-URL folgt automatisch; Kalender-URL ist manuell überschrieben."
+                }
+                (false, false) => {
+                    "Beide URLs sind manuell überschrieben; „SOGo-URLs neu erzeugen“ setzt sie zurück."
+                }
+            };
+            ui.label(egui::RichText::new(auto_state).size(11.0).color(MUTED));
+            if let Some(error) = &self.target.url_error {
+                ui.label(
+                    egui::RichText::new(format!("URL-Ableitung: {error}"))
+                        .size(11.0)
+                        .color(WARN),
+                );
             }
             ui.label(
                 egui::RichText::new(
-                    "Beispiel: https://mail.example.de  →  /SOGo/dav/benutzer@example.de/Calendar/personal/",
+                    "Basis: https://mail.example.de oder https://mail.example.de/SOGo – /SOGo wird nicht doppelt angehängt.",
                 )
                 .size(11.0)
                 .color(MUTED),
@@ -1151,6 +1216,10 @@ impl App {
                 section_title(ui, "Ergebnis", "Zusammenfassung des Laufs.");
                 if let Some(error) = &self.run_error {
                     banner(ui, error, BAD);
+                    if let Some(hint) = error_help(error) {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(hint).size(12.0).color(MUTED));
+                    }
                     ui.add_space(12.0);
                 }
                 if let Some(report) = &self.report {
@@ -1192,7 +1261,13 @@ impl App {
                             .max_height(160.0)
                             .show(ui, |ui| {
                                 for (source, code, detail) in report.failures.iter().take(100) {
-                                    ui.label(format!("{source}: {code} {detail}"));
+                                    let label = if detail.trim().is_empty() {
+                                        source.as_str()
+                                    } else {
+                                        detail.as_str()
+                                    };
+                                    ui.label(format!("{label} ({code})"))
+                                        .on_hover_text(format!("Quell-ID: {source}"));
                                 }
                             });
                     }
@@ -1287,6 +1362,21 @@ fn banner(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
         });
 }
 
+fn error_help(text: &str) -> Option<&'static str> {
+    match text.split(':').next().unwrap_or_default() {
+        "PST-101" => Some(
+            "Die Datei ist gesperrt oder nicht lesbar. Schließen Sie Outlook und prüfen Sie die Dateiberechtigungen.",
+        ),
+        "PST-102" => Some(
+            "Die Datei ist keine PST/OST oder das Format wird nicht erkannt. Prüfen Sie die Datei und öffnen Sie sie gegebenenfalls einmal in Outlook.",
+        ),
+        "PST-103" => Some(
+            "Die PST-Struktur ist beschädigt. Prüfen Sie die Datei mit dem Outlook-Tool scanpst.exe und lesen Sie sie danach neu ein.",
+        ),
+        _ => None,
+    }
+}
+
 fn steps(ui: &mut egui::Ui, current: Screen) {
     let steps = [
         (Screen::Source, "Quelle"),
@@ -1369,6 +1459,15 @@ fn dropped_pst(ctx: &egui::Context) -> Option<PathBuf> {
         })
 }
 
+fn sogo_base_from_imap_host(host: &str) -> String {
+    let host = host.trim().trim_end_matches('/');
+    if host.starts_with("http://") || host.starts_with("https://") {
+        host.to_string()
+    } else {
+        format!("https://{host}")
+    }
+}
+
 fn count_folders(folders: &[ScannedFolder]) -> usize {
     folders.iter().map(|f| 1 + count_folders(&f.children)).sum()
 }
@@ -1418,6 +1517,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scan_warnings_survive_plan_recomputation() {
+        let mut app = test_app();
+        app.scan = Some(ScanResult::default());
+        app.source = Some(PathBuf::from("test.pst"));
+        app.nodes.clear();
+        app.scan_warnings = vec!["PST meldet 1 Element(e), 0 sind lesbar".to_string()];
+        app.warnings = app.scan_warnings.clone();
+
+        app.recompute_plan();
+
+        assert!(
+            app.warnings
+                .iter()
+                .any(|warning| warning.contains("PST meldet")),
+            "Scan-Warnung ging verloren: {:?}",
+            app.warnings
+        );
+    }
+
+    #[test]
     fn sogo_defaults_unblock_the_plan() {
         let mut target = TargetForm::default();
         target.host = "mail.example.de".to_string();
@@ -1434,6 +1553,154 @@ mod tests {
             "https://mail.example.de/SOGo/dav/benutzer@example.de/Contacts/personal/"
         );
         assert!(target.validate().is_empty());
+    }
+
+    #[test]
+    fn sogo_urls_follow_user_changes() {
+        let mut target = TargetForm::default();
+        target.host = "mail.example.de".to_string();
+        target.user = "erster@example.de".to_string();
+        target.prepare_defaults();
+        assert!(target.calendar_url.contains("/erster@example.de/"));
+
+        target.user = "zweiter@example.de".to_string();
+        target.prepare_defaults();
+        assert!(target.calendar_url.contains("/zweiter@example.de/"));
+        assert!(target.contacts_url.contains("/zweiter@example.de/"));
+        assert!(!target.calendar_url.contains("/erster@example.de/"));
+    }
+
+    #[test]
+    fn sogo_base_with_entry_point_does_not_duplicate_sogo() {
+        let mut target = TargetForm::default();
+        target.host = "mail.example.de".to_string();
+        target.user = "benutzer@example.de".to_string();
+        target.prepare_defaults();
+
+        target.base_auto = false;
+        target.dav_host = "https://mail.example.de/SOGo".to_string();
+        target.prepare_defaults();
+
+        assert_eq!(
+            target.calendar_url.matches("/SOGo").count(),
+            1,
+            "{}",
+            target.calendar_url
+        );
+        assert_eq!(
+            target.contacts_url.matches("/SOGo").count(),
+            1,
+            "{}",
+            target.contacts_url
+        );
+    }
+
+    #[test]
+    fn sogo_base_follows_imap_host_until_manual_edit() {
+        let mut target = TargetForm::default();
+        target.host = "mail.example.de".to_string();
+        target.user = "benutzer@example.de".to_string();
+        target.prepare_defaults();
+        assert_eq!(target.dav_host, "https://mail.example.de");
+
+        target.host = "mail2.example.de".to_string();
+        target.prepare_defaults();
+        assert_eq!(target.dav_host, "https://mail2.example.de");
+        assert!(target.calendar_url.contains("mail2.example.de"));
+
+        target.base_auto = false;
+        target.dav_host = "https://sogo.example.de".to_string();
+        target.host = "mail3.example.de".to_string();
+        target.prepare_defaults();
+        assert_eq!(target.dav_host, "https://sogo.example.de");
+        assert!(target.calendar_url.contains("sogo.example.de"));
+    }
+
+    #[test]
+    fn manual_sogo_urls_are_not_overwritten() {
+        let mut target = TargetForm::default();
+        target.host = "mail.example.de".to_string();
+        target.user = "benutzer@example.de".to_string();
+        target.prepare_defaults();
+
+        target.calendar_auto = false;
+        target.contacts_auto = false;
+        target.calendar_url = "https://custom.example.de/calendar/".to_string();
+        target.contacts_url = "https://custom.example.de/contacts/".to_string();
+        target.user = "anderer@example.de".to_string();
+        target.prepare_defaults();
+
+        assert_eq!(target.calendar_url, "https://custom.example.de/calendar/");
+        assert_eq!(target.contacts_url, "https://custom.example.de/contacts/");
+    }
+
+    #[test]
+    fn manual_calendar_url_does_not_freeze_contacts() {
+        let mut target = TargetForm::default();
+        target.host = "mail.example.de".to_string();
+        target.user = "benutzer@example.de".to_string();
+        target.prepare_defaults();
+
+        target.calendar_auto = false;
+        target.calendar_url = "https://custom.example.de/calendar/".to_string();
+        target.user = "anderer@example.de".to_string();
+        target.prepare_defaults();
+
+        assert_eq!(target.calendar_url, "https://custom.example.de/calendar/");
+        assert!(target.contacts_url.contains("/anderer@example.de/"));
+        assert!(!target.contacts_url.contains("/benutzer@example.de/"));
+    }
+
+    #[test]
+    fn cleared_base_returns_to_host_tracking() {
+        let mut target = TargetForm::default();
+        target.host = "mail.example.de".to_string();
+        target.user = "benutzer@example.de".to_string();
+        target.prepare_defaults();
+
+        target.base_auto = false;
+        target.dav_host.clear();
+        target.prepare_defaults();
+        assert!(
+            target.base_auto,
+            "leere Basis muss wieder automatisch werden"
+        );
+        assert_eq!(target.dav_host, "https://mail.example.de");
+
+        target.host = "mail2.example.de".to_string();
+        target.prepare_defaults();
+        assert_eq!(target.dav_host, "https://mail2.example.de");
+    }
+
+    #[test]
+    fn invalid_sogo_base_is_reported() {
+        let mut target = TargetForm::default();
+        target.host = "mail.example.de".to_string();
+        target.user = "benutzer@example.de".to_string();
+        target.prepare_defaults();
+
+        target.base_auto = false;
+        target.dav_host = "ftp://mail.example.de".to_string();
+        target.prepare_defaults();
+
+        assert!(target.calendar_url.is_empty());
+        assert!(target.contacts_url.is_empty());
+        assert!(
+            target
+                .url_error
+                .as_deref()
+                .is_some_and(|error| error.contains("http")),
+            "{:?}",
+            target.url_error
+        );
+        assert!(
+            target
+                .validate()
+                .iter()
+                .any(|error| error.contains("SOGo-URLs:")),
+            "{:?}",
+            target.validate()
+        );
     }
 
     #[test]
@@ -1535,6 +1802,7 @@ mod tests {
             }],
             target: TargetForm::default(),
             warnings: Vec::new(),
+            scan_warnings: Vec::new(),
             plan_total: 0,
             plan_mail: 0,
             plan_cal: 0,
@@ -1599,6 +1867,15 @@ mod tests {
                 ..Default::default()
             };
             self.ctx.run_ui(raw, |ui| self.app.draw(ui))
+        }
+
+        fn type_text(&mut self, text: &str) {
+            run_frame_with_size(
+                &self.ctx,
+                &mut self.app,
+                vec![egui::Event::Text(text.to_string())],
+                self.size,
+            );
         }
 
         fn click(&mut self, rect: egui::Rect) {
@@ -1798,6 +2075,66 @@ mod tests {
         let report = ui.frame_output();
         assert_painted_text_is_light(&report, "Ergebnis");
         report.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn headless_target_typing_keeps_auto_urls_in_sync() {
+        let mut app = test_app();
+        app.screen = Screen::Target;
+        let mut harness = Harness::new(app);
+
+        let layout = harness.frame();
+        harness.click(layout.target_host.expect("Host-Feld"));
+        harness.type_text("mail.example.de");
+        harness.frame();
+        assert_eq!(harness.app.target.dav_host, "https://mail.example.de");
+
+        let layout = harness.frame();
+        harness.click(layout.target_user.expect("Benutzer-Feld"));
+        harness.type_text("benutzer@example.de");
+        harness.frame();
+        assert!(
+            harness
+                .app
+                .target
+                .calendar_url
+                .contains("/benutzer@example.de/")
+        );
+        assert!(harness.app.target.contacts_auto);
+
+        let generated = harness.app.target.calendar_url.clone();
+        let layout = harness.frame();
+        harness.click(layout.target_calendar.expect("Kalender-Feld"));
+        harness.type_text("x");
+        harness.frame();
+        assert!(!harness.app.target.calendar_auto);
+        assert!(harness.app.target.contacts_auto);
+        assert_ne!(harness.app.target.calendar_url, generated);
+
+        harness.app.target.user = "anderer@example.de".to_string();
+        harness.frame();
+        assert!(
+            harness
+                .app
+                .target
+                .contacts_url
+                .contains("/anderer@example.de/")
+        );
+        assert_ne!(harness.app.target.calendar_url, generated);
+
+        let layout = harness.frame();
+        harness.click(layout.target_sogo_button.expect("SOGo-Button"));
+        harness.frame();
+        assert!(harness.app.target.calendar_auto);
+        assert!(harness.app.target.contacts_auto);
+        assert!(
+            harness
+                .app
+                .target
+                .calendar_url
+                .contains("/anderer@example.de/")
+        );
+        assert_ne!(harness.app.target.calendar_url, generated);
     }
 
     #[test]

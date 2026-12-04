@@ -115,12 +115,114 @@ impl RunConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| Error::new(ErrorCode::ConfigInvalid, e.to_string()))?;
-        serde_json::from_str(&text).map_err(|e| Error::new(ErrorCode::ConfigInvalid, e.to_string()))
+        let mut config: Self = serde_json::from_str(&text)
+            .map_err(|e| Error::new(ErrorCode::ConfigInvalid, e.to_string()))?;
+        if let Some(dav) = config.dav.as_mut() {
+            ensure_sogo_urls(dav)?;
+        }
+        Ok(config)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| Error::new(ErrorCode::ConfigInvalid, e.to_string()))?;
         std::fs::write(path, text).map_err(|e| Error::new(ErrorCode::ConfigInvalid, e.to_string()))
+    }
+}
+
+/// Fill omitted collection URLs from `dav.base_url` and `dav.user`.
+/// Explicit URLs always win, including custom SOGo collections.
+fn ensure_sogo_urls(dav: &mut crate::domain::DavConfig) -> Result<()> {
+    if !dav.calendar_url.trim().is_empty() && !dav.contacts_url.trim().is_empty() {
+        return Ok(());
+    }
+    if dav.base_url.trim().is_empty() {
+        return Err(Error::new(
+            ErrorCode::ConfigInvalid,
+            "dav.base_url fehlt; SOGo-URLs können nicht erzeugt werden",
+        ));
+    }
+    if dav.user.trim().is_empty() {
+        return Err(Error::new(
+            ErrorCode::ConfigInvalid,
+            "dav.user fehlt; SOGo-URLs können nicht erzeugt werden",
+        ));
+    }
+
+    let urls = crate::sogo::personal_collection_urls(&dav.base_url, &dav.user)?;
+    if dav.calendar_url.trim().is_empty() {
+        dav.calendar_url = urls.calendar;
+    }
+    if dav.contacts_url.trim().is_empty() {
+        dav.contacts_url = urls.contacts;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_config(contents: serde_json::Value) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, contents.to_string()).expect("write config");
+        (dir, path)
+    }
+
+    #[test]
+    fn load_generates_missing_sogo_urls() {
+        let (_dir, path) = write_config(serde_json::json!({
+            "source": "C:\\Mail\\archiv.pst",
+            "dav": {
+                "base_url": "https://mail.example.de/SOGo",
+                "user": "benutzer@example.de",
+                "password": "APP-PASSWORT"
+            }
+        }));
+
+        let config = RunConfig::load(&path).expect("config laden");
+        let dav = config.dav.expect("DAV");
+        assert_eq!(
+            dav.calendar_url,
+            "https://mail.example.de/SOGo/dav/benutzer@example.de/Calendar/personal/"
+        );
+        assert_eq!(
+            dav.contacts_url,
+            "https://mail.example.de/SOGo/dav/benutzer@example.de/Contacts/personal/"
+        );
+    }
+
+    #[test]
+    fn load_keeps_explicit_sogo_urls() {
+        let (_dir, path) = write_config(serde_json::json!({
+            "source": "C:\\Mail\\archiv.pst",
+            "dav": {
+                "base_url": "https://mail.example.de",
+                "calendar_url": "https://mail.example.de/custom/calendar/",
+                "contacts_url": "https://mail.example.de/custom/contacts/",
+                "user": "benutzer@example.de",
+                "password": "APP-PASSWORT"
+            }
+        }));
+
+        let config = RunConfig::load(&path).expect("config laden");
+        let dav = config.dav.expect("DAV");
+        assert_eq!(dav.calendar_url, "https://mail.example.de/custom/calendar/");
+        assert_eq!(dav.contacts_url, "https://mail.example.de/custom/contacts/");
+    }
+
+    #[test]
+    fn load_rejects_missing_dav_identity() {
+        let (_dir, path) = write_config(serde_json::json!({
+            "source": "C:\\Mail\\archiv.pst",
+            "dav": {
+                "base_url": "https://mail.example.de",
+                "password": "APP-PASSWORT"
+            }
+        }));
+        let error = RunConfig::load(&path).expect_err("user fehlt");
+        assert_eq!(error.code, ErrorCode::ConfigInvalid);
+        assert!(error.message.contains("dav.user"));
     }
 }

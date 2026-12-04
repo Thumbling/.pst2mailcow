@@ -6,5 +6,6 @@ pub mod engine;
 pub mod error;
 pub mod journal;
 pub mod plan;
+pub mod sogo;
 
 pub use error::{Error, ErrorCode, Result};
