@@ -31,7 +31,7 @@ Alle wesentlichen Änderungen an `pst2mailcow`. Das Format orientiert sich an
   `/SOGo/dav`-Pfad und mit Reverse-Proxy-Prefix (z. B. `/mail`).
 - Eine sieben Termine umfassende PST-Fixture ohne Sub-Node-Tree sowie
   Reader- und End-to-End-Tests für diesen Fall.
-- `CHANGELOG.md`; das Release-ZIP enthält den Changelog.
+- `CHANGELOG.md`; ab dem nächsten Release wird er auch ins Release-ZIP aufgenommen.
 
 ### Dokumentation
 

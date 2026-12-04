@@ -24,12 +24,11 @@ Die Anwendung ist vollständig in Rust geschrieben. Es gibt keinen Installer, ke
     <td width="50%"><img src="docs/screenshots/02-ordner.png" alt="Ordner auswählen"><br><sub>Ordner: gewünschte Ordner markieren</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/03-ziel.png" alt="Zielkonto konfigurieren"><br><sub>Ziel: IMAP und SOGo/DAV einrichten</sub></td>
-    <td width="50%"><img src="docs/screenshots/04-pruefen.png" alt="Plan prüfen"><br><sub>Prüfen: Umfang kontrollieren und Migration starten</sub></td>
+    <td colspan="2" width="100%"><img src="docs/screenshots/04-pruefen.png" alt="Plan prüfen"><br><sub>Prüfen: Umfang kontrollieren und Migration starten</sub></td>
   </tr>
 </table>
 
-<sub>Screenshots mit Beispieldaten. Im Ziel-Screenshot sind eigene Beispiel-URLs eingetragen; seit dem aktuellen Stand werden die SOGo-URLs aus Basis und Benutzer erzeugt und können weiterhin manuell überschrieben werden. Die tatsächlichen Ordner und Elementzahlen hängen von der PST-Datei ab.</sub>
+<sub>Screenshots mit Beispieldaten. Der Ziel-Schritt ist bewusst nicht abgebildet, weil sich die SOGo-URL-Erzeugung seit v0.1.0 geändert hat; die aktuelle Beschreibung steht unter „GUI-Schnellstart“. Die tatsächlichen Ordner und Elementzahlen hängen von der PST-Datei ab.</sub>
 
 ---
 
@@ -165,7 +164,7 @@ PST (lokal, read-only)
 2. Die EXE in einen beschreibbaren Ordner legen und starten.
 3. Beim ersten Start entsteht daneben `pst2mailcow-data\` mit dem Journal. Ist der Ordner nicht beschreibbar, verwendet die App `%LOCALAPPDATA%\pst2mailcow`, danach das Temp-Verzeichnis.
 
-Im lokalen Arbeitsstand dieses Repositories liegt der portable Build unter `program\pst2mailcow.exe`; dieser Ordner ist nicht versioniert. Das Release-ZIP legt die EXE direkt ins Hauptverzeichnis.
+Ein lokaler Build kann zusätzlich unter `program\pst2mailcow.exe` liegen. `program/` ist bewusst gitignored und nicht Teil des GitHub-Repository-Inhalts; das Release-ZIP legt die EXE direkt ins Hauptverzeichnis.
 
 Der Datenordner enthält:
 
@@ -232,8 +231,6 @@ Der GNU-Build benötigt MinGW-w64. Die GitHub-CI baut und testet auf Linux sowie
 ---
 
 ## GUI-Schnellstart
-
-> **Hinweis zur lokalen Arbeitskopie:** In diesem Repository liegt der portable Build unter `program\pst2mailcow.exe`; das Release-ZIP legt die EXE direkt ins Hauptverzeichnis.
 
 1. `pst2mailcow.exe` starten.
 2. **Quelle:** PST/OST auswählen oder in das Fenster ziehen. Die Datei wird nur gelesen.
@@ -640,7 +637,7 @@ Basic Auth, deterministische Ressourcennamen. Vor dem PUT wird per GET geprüft,
 
 - **CI** (`.github/workflows/ci.yml`) läuft bei Pushes auf `main` und bei Pull Requests: Formatierung, Workspace-Tests, Linux-Build und der portable Windows-MSVC-Build mit statischer CRT.
 - **Release** (`.github/workflows/release.yml`) läuft bei einem `v*`-Tag: baut GUI und CLI, prüft `p2m.exe --help`, packt die EXEs mit README, Beispielkonfiguration, Changelog und Lizenzen in ein ZIP und veröffentlicht ZIP, Einzel-EXE und `SHA256SUMS.txt`.
-- Das Release-ZIP enthält zusätzlich `LICENSE-outlook-pst-MIT` und `OUTLOOK-PST-PATCH.md` für den vendored Parser.
+- Ab dem nächsten Release enthält das ZIP zusätzlich den Changelog sowie `LICENSE-outlook-pst-MIT` und `OUTLOOK-PST-PATCH.md` für den vendored Parser. Das bereits veröffentlichte v0.1.0-ZIP wurde vor diesen Workflow-Änderungen gebaut.
 - Ein neues Release wird erst nach der Live-Abnahme gegen einen echten mailcow-/SOGo-Server erstellt. Die lokalen Mock-Tests ersetzen diese Abnahme nicht.
 
 ---
