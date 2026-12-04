@@ -116,7 +116,7 @@ Diese Punkte sind bewusst nicht Teil von v0.1.0:
 - Keine DAV-Discovery per PROPFIND; die persönlichen Collection-URLs werden aus SOGo-Basis und Benutzer abgeleitet.
 - Keine Lösch-, Update- oder Rollback-Operationen im Ziel.
 - Kein Server-Agent, kein Hintergrunddienst, keine Cloud.
-- Keine Passwortspeicherung; Zugangsdaten leben nur im Prozess oder in der vom Benutzer gewählten Konfigurationsdatei.
+- Keine automatische Passwortspeicherung; Zugangsdaten leben nur im Prozess. Eine vom Benutzer angelegte CLI-Konfigurationsdatei kann Passwörter im Klartext enthalten und muss geschützt werden.
 
 ---
 
