@@ -177,3 +177,14 @@ impl From<std::io::Error> for Error {
         Error::new(code, value.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_item_failures_do_not_stop_the_run() {
+        assert!(!ErrorCode::PstItemUnreadable.is_stop());
+        assert!(ErrorCode::PstDamaged.is_stop());
+    }
+}

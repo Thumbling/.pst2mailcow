@@ -102,7 +102,11 @@ impl Backend {
 impl PstReader {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let file_size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let file_size = std::fs::metadata(&path)
+            .map_err(|error| {
+                Error::new(ErrorCode::PstLocked, format!("Datei nicht lesbar: {error}"))
+            })?
+            .len();
         let backend = match UnicodePstFile::open(&path) {
             Ok(pst) => {
                 let store = UnicodeStore::read(Rc::new(pst)).map_err(pst_error)?;
@@ -114,8 +118,13 @@ impl PstReader {
                     Backend::Ansi(store)
                 }
                 Err(ansi_err) => {
+                    let code = if is_access_error(&unicode_err) || is_access_error(&ansi_err) {
+                        ErrorCode::PstLocked
+                    } else {
+                        ErrorCode::PstNotPst
+                    };
                     return Err(Error::new(
-                        ErrorCode::PstNotPst,
+                        code,
                         format!("Keine PST/OST-Datei: {unicode_err} / {ansi_err}"),
                     ));
                 }
@@ -211,11 +220,22 @@ impl PstReader {
         let content_count = folder.properties().content_count().unwrap_or(0).max(0) as usize;
 
         let contents = folder.contents_table().cloned();
-        let items = if let Some(ctx) = contents {
+        let (items, unreadable) = if let Some(ctx) = contents {
             self.scan_contents(&ctx, &path)?
         } else {
-            Vec::new()
+            (Vec::new(), 0)
         };
+        if unreadable > 0 {
+            result.warnings.push(format!(
+                "Ordner {path}: {unreadable} Element(e) konnten nicht geöffnet werden; der Import meldet sie als Fehler."
+            ));
+        }
+        if content_count > items.len() {
+            result.warnings.push(format!(
+                "Ordner {path}: PST meldet {content_count} Element(e), {} sind lesbar; die Datei ist möglicherweise beschädigt.",
+                items.len()
+            ));
+        }
         let byte_size = items.iter().map(|i| i.size_bytes).sum();
 
         let mut children = Vec::new();
@@ -272,8 +292,9 @@ impl PstReader {
         &self,
         ctx: &Rc<dyn TableContext>,
         folder_path: &str,
-    ) -> Result<Vec<SourceItem>> {
+    ) -> Result<(Vec<SourceItem>, usize)> {
         let mut items = Vec::new();
+        let mut unreadable = 0usize;
         for row in ctx.rows_matrix() {
             let entry = match row_entry_id(ctx, row, self.backend.properties()) {
                 Ok(Some(e)) => e,
@@ -290,6 +311,7 @@ impl PstReader {
             // instead of dropping every item whose class column is absent.
             let row_props = row_properties(ctx, row).unwrap_or_default();
             let opened = self.backend.open_message(&entry).ok();
+            let open_failed = opened.is_none();
             let message_prop = |id: u16| {
                 opened
                     .as_ref()
@@ -305,6 +327,14 @@ impl PstReader {
                 })
                 .unwrap_or_else(|| "IPM.Note".to_string());
             let kind = ItemKind::from_message_class(&class);
+            if open_failed
+                && matches!(
+                    kind,
+                    ItemKind::Mail | ItemKind::Appointment | ItemKind::Contact
+                )
+            {
+                unreadable += 1;
+            }
             let subject = row_props
                 .get(&SUBJECT)
                 .and_then(MapiValue::as_str)
@@ -348,14 +378,18 @@ impl PstReader {
                 unread: flags & 0x0000_0001 == 0,
             });
         }
-        Ok(items)
+        Ok((items, unreadable))
     }
 
     /// Read one complete item, including recipients and attachment payloads.
     pub fn read_item(&self, item: &SourceItem) -> Result<MapiItem> {
-        let entry = EntryId::try_from(item.entry_id.as_slice())
-            .map_err(|e| Error::new(ErrorCode::PstItemUnreadable, e.to_string()))?;
-        let message = self.backend.open_message(&entry)?;
+        let entry = EntryId::try_from(item.entry_id.as_slice()).map_err(|e| item_error(item, e))?;
+        // The folder scan already succeeded. A message that cannot be opened is
+        // an item-level failure (PST-202), not fatal structural damage (PST-103).
+        let message = self
+            .backend
+            .open_message(&entry)
+            .map_err(|e| item_error(item, e.message))?;
         let props = message.properties();
         let mut mapi = MapiItem::default();
         for (id, value) in props.iter() {
@@ -654,4 +688,158 @@ fn filetime_to_unix(value: i64) -> i64 {
 
 fn pst_error(error: impl std::fmt::Display) -> Error {
     Error::new(ErrorCode::PstDamaged, error.to_string())
+}
+
+fn is_access_error(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION
+        matches!(error.raw_os_error(), Some(5) | Some(32))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn item_label(item: &SourceItem) -> String {
+    let folder = item.folder_path.trim();
+    let subject = item.subject.trim();
+    match (folder.is_empty(), subject.is_empty()) {
+        (false, false) => format!("{folder} · {subject}"),
+        (false, true) => folder.to_string(),
+        (true, false) => subject.to_string(),
+        (true, true) => item.source_id.clone(),
+    }
+}
+
+fn item_error(item: &SourceItem, error: impl std::fmt::Display) -> Error {
+    Error::new(
+        ErrorCode::PstItemUnreadable,
+        format!("{}: {error}", item_label(item)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use outlook_pst::messaging::store::StoreRecordKey;
+
+    fn temp_pst(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("p2m-reader-{name}-{}.pst", std::process::id()));
+        std::fs::write(&path, bytes).expect("PST-Fixture schreiben");
+        path
+    }
+
+    #[test]
+    fn missing_message_node_is_item_error_not_structural_damage() {
+        let path = temp_pst(
+            "missing-node",
+            include_bytes!("../../p2m-app/tests/fixtures/mail-sample.pst"),
+        );
+
+        let reader = PstReader::open(&path).expect("PST öffnen");
+        let scan = reader.scan().expect("PST scannen");
+        let mut item = scan
+            .items
+            .into_iter()
+            .find(|item| item.item_kind == ItemKind::Mail)
+            .expect("Mail-Fixture");
+        let entry = EntryId::try_from(item.entry_id.as_slice()).expect("EntryID");
+        let missing = EntryId::new(
+            StoreRecordKey::new(*entry.record_key()),
+            NodeId::from(u32::from(entry.node_id()) | 0x7FFF_FFE0),
+        );
+        item.entry_id = Vec::<u8>::try_from(&missing).expect("EntryID serialisieren");
+
+        let error = reader
+            .read_item(&item)
+            .expect_err("fehlender Knoten muss scheitern");
+        assert_eq!(
+            error.code,
+            ErrorCode::PstItemUnreadable,
+            "ungültig: {}",
+            error.message
+        );
+        assert!(
+            error.message.contains(&item.folder_path) && error.message.contains(&item.subject),
+            "Kontext fehlt: {}",
+            error.message
+        );
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn appointments_without_subnode_tree_are_readable() {
+        let path = temp_pst(
+            "appointments-no-subnode",
+            include_bytes!("../../p2m-app/tests/fixtures/appointments-no-subnode.pst"),
+        );
+
+        let reader = PstReader::open(&path).expect("PST öffnen");
+        let scan = reader.scan().expect("PST scannen");
+        assert!(
+            scan.warnings.is_empty(),
+            "Termine ohne Sub-Node-Tree dürfen keine Scan-Warnung erzeugen: {:?}",
+            scan.warnings
+        );
+        let appointments: Vec<_> = scan
+            .items
+            .iter()
+            .filter(|item| {
+                item.item_kind == ItemKind::Appointment && item.subject == "Pfingstsonntag"
+            })
+            .collect();
+        assert_eq!(appointments.len(), 7, "sieben Termine erwartet");
+
+        for item in appointments {
+            let mapi = reader
+                .read_item(item)
+                .expect("Termin ohne Sub-Node-Tree muss lesbar sein");
+            assert_eq!(
+                mapi.properties.get(&SUBJECT).and_then(MapiValue::as_str),
+                Some("Pfingstsonntag")
+            );
+        }
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn missing_file_is_reported_as_locked_or_unreadable() {
+        let path = std::env::temp_dir().join(format!(
+            "p2m-reader-missing-file-{}.pst",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let error = match PstReader::open(&path) {
+            Ok(_) => panic!("fehlende Datei darf nicht geöffnet werden"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, ErrorCode::PstLocked);
+        assert!(error.message.contains("nicht lesbar"));
+    }
+
+    #[test]
+    fn truncated_pst_is_reported_as_possibly_damaged() {
+        let data = include_bytes!("../../p2m-app/tests/fixtures/mail-sample.pst");
+        let path = temp_pst("truncated", &data[..data.len() * 55 / 100]);
+
+        let reader = PstReader::open(&path).expect("PST öffnen");
+        let scan = reader.scan().expect("PST scannen");
+        assert!(
+            scan.warnings
+                .iter()
+                .any(|warning| warning.contains("möglicherweise beschädigt")),
+            "Warnung fehlt: {:?}",
+            scan.warnings
+        );
+
+        let _ = std::fs::remove_file(&path);
+    }
 }

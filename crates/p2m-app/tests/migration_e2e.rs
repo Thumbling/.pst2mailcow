@@ -23,6 +23,7 @@ use p2m_targets::imap::ImapTarget;
 
 const MAIL_FIXTURE: &[u8] = include_bytes!("fixtures/mail-sample.pst");
 const MIXED_FIXTURE: &[u8] = include_bytes!("fixtures/migration-sample.pst");
+const APPOINTMENT_FIXTURE: &[u8] = include_bytes!("fixtures/appointments-no-subnode.pst");
 const TEST_USER: &str = "migration@example.test";
 const TEST_PASSWORD: &str = "app-password";
 
@@ -418,6 +419,82 @@ fn migrate_fixture(
     )?;
     let summary = journal.summary()?;
     Ok((outcome, summary, journal, source_ids))
+}
+
+#[test]
+fn migration_writes_appointments_without_subnode_tree() {
+    let imap = MockImap::start();
+    let dav = MockDav::start();
+    let work = tempfile::tempdir().expect("temp migration dir");
+    let source = write_fixture(work.path(), "appointments.pst", APPOINTMENT_FIXTURE);
+    let calendar_url = format!(
+        "http://127.0.0.1:{}/SOGo/dav/migration/Calendar/personal/",
+        dav.port
+    );
+    let contacts_url = format!(
+        "http://127.0.0.1:{}/SOGo/dav/migration/Contacts/personal/",
+        dav.port
+    );
+    let mut dav_target = DavTarget::new_for_local_http(TEST_USER, TEST_PASSWORD);
+
+    let (outcome, summary, journal, source_ids) = migrate_fixture(
+        &source,
+        imap.port,
+        &mut dav_target,
+        &calendar_url,
+        &contacts_url,
+        &work.path().join("appointment.sqlite3"),
+        &format!("mock-appointment:{}", dav.port),
+    )
+    .expect("appointment migration succeeds");
+
+    assert_eq!(outcome.failed, 0, "appointment failures: {outcome:?}");
+    assert_eq!(outcome.written, 7, "appointment outcome: {outcome:?}");
+    assert_eq!(summary.done, 7, "appointment journal: {summary:?}");
+    assert!(
+        imap.appends().is_empty(),
+        "appointment must not APPEND mail"
+    );
+    for source_id in &source_ids {
+        let (_, delivery) = journal
+            .describe(source_id)
+            .expect("read appointment journal");
+        let delivery = delivery.expect("appointment DAV journal entry");
+        assert_eq!(delivery.etag.as_deref(), Some("\"mock-etag\""));
+    }
+
+    let puts = dav.puts();
+    assert_eq!(puts.len(), 7, "one calendar PUT per appointment: {puts:?}");
+    let mut paths = std::collections::HashSet::new();
+    for put in &puts {
+        assert!(
+            put.header("content-type")
+                .is_some_and(|value| value.contains("text/calendar")),
+            "calendar content type: {:?}",
+            put.headers
+        );
+        assert!(
+            includes(&put.body, b"BEGIN:VEVENT"),
+            "calendar body has no VEVENT: {}",
+            preview(&put.body)
+        );
+        assert!(
+            includes(&put.body, b"SUMMARY:Pfingstsonntag"),
+            "calendar body has the wrong summary: {}",
+            preview(&put.body)
+        );
+        assert!(
+            put.path.contains("Calendar"),
+            "calendar PUT path: {}",
+            put.path
+        );
+        paths.insert(put.path.clone());
+    }
+    assert_eq!(
+        paths.len(),
+        7,
+        "each appointment needs its own DAV resource"
+    );
 }
 
 #[test]

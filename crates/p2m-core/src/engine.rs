@@ -430,3 +430,155 @@ pub fn plan_hash(items: &[(SourceItem, TargetRef)]) -> String {
     }
     hex::encode(hasher.finalize())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{Fidelity, MapiItem, MigrationPlan, PlannedItem, ProgressEvent, Rendered};
+    use crate::journal::ItemState;
+    use std::path::PathBuf;
+
+    struct MockSource;
+
+    impl ItemSource for MockSource {
+        fn read_item(&self, item: &SourceItem) -> Result<MapiItem> {
+            if item.source_id == "bad" {
+                Err(Error::new(
+                    ErrorCode::PstItemUnreadable,
+                    "Ordner · Betreff: BTENTRY not found",
+                ))
+            } else {
+                Ok(MapiItem::default())
+            }
+        }
+    }
+
+    struct MockRenderer;
+
+    impl Renderer for MockRenderer {
+        fn render(&self, _item: &MapiItem, _kind: ItemKind) -> Result<Rendered> {
+            Ok(Rendered {
+                bytes: b"message".to_vec(),
+                content_type: "message/rfc822".to_string(),
+                fidelity: Fidelity::Exact,
+                warnings: Vec::new(),
+                resource_name: None,
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct MockMail {
+        appends: usize,
+    }
+
+    impl MailSink for MockMail {
+        fn ensure_folder(&mut self, _folder: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn append(
+            &mut self,
+            _folder: &str,
+            bytes: &[u8],
+            _flags: &[String],
+            _internal_date: Option<i64>,
+        ) -> Result<AppendResult> {
+            self.appends += 1;
+            Ok(AppendResult {
+                uid_validity: Some(1),
+                uid: Some(self.appends as u32),
+                bytes: bytes.len() as u64,
+            })
+        }
+    }
+
+    struct MockDav;
+
+    impl DavSink for MockDav {
+        fn ensure_collection(&mut self, _url: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn put(
+            &mut self,
+            _url: &str,
+            _name: &str,
+            _body: &[u8],
+            _content_type: &str,
+        ) -> Result<DavResult> {
+            Err(Error::new(
+                ErrorCode::EngUnexpectedState,
+                "DAV im Mail-Test",
+            ))
+        }
+    }
+
+    fn source_item(id: &str) -> SourceItem {
+        SourceItem {
+            source_id: id.to_string(),
+            entry_id: Vec::new(),
+            node_id: 1,
+            folder_path: "Posteingang".to_string(),
+            item_kind: ItemKind::Mail,
+            message_class: "IPM.Note".to_string(),
+            subject: id.to_string(),
+            size_bytes: 1,
+            timestamp: None,
+            unread: false,
+        }
+    }
+
+    #[test]
+    fn unreadable_item_does_not_abort_the_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let journal = Journal::open(
+            &dir.path().join("journal.sqlite3"),
+            "test.pst",
+            "hash",
+            "target",
+        )
+        .expect("journal");
+        let plan = MigrationPlan {
+            source_path: PathBuf::from("test.pst"),
+            plan_hash: "hash".to_string(),
+            folders: Vec::new(),
+            items: ["bad", "good"]
+                .into_iter()
+                .map(|id| PlannedItem {
+                    source: source_item(id),
+                    target: TargetRef::ImapFolder("INBOX".to_string()),
+                })
+                .collect(),
+        };
+        let mut mail = MockMail::default();
+        let mut dav = MockDav;
+        let mut progress = |_event: ProgressEvent| {};
+
+        let outcome = run_migration(
+            &plan,
+            &ScanResult::default(),
+            &journal,
+            &MockSource,
+            &MockRenderer,
+            &mut mail,
+            &mut dav,
+            0,
+            true,
+            &mut progress,
+        )
+        .expect("Lauf darf nicht am Einzelelement scheitern");
+
+        assert_eq!(outcome.failed, 1);
+        assert_eq!(outcome.written, 1);
+        assert_eq!(mail.appends, 1);
+        assert_eq!(
+            journal.state_of("bad").expect("state"),
+            Some(ItemState::Failed)
+        );
+        assert_eq!(
+            journal.state_of("good").expect("state"),
+            Some(ItemState::Done)
+        );
+    }
+}

@@ -23,7 +23,7 @@ eframe = "0.37"
 hex = "0.4"
 io-imap = { version = "0.12", default-features = false, features = ["std", "rustls-ring"] }
 jiff = "0.2"
-outlook-pst = "1.2"
+outlook-pst = "=1.2.0"
 rfd = "0.15"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -33,7 +33,14 @@ tempfile = "3.20"
 thiserror = "2.0"
 unicode-normalization = "0.1"
 ureq = { version = "2.12", features = ["tls"] }
+url = "2.5"
 urlencoding = "2.1"
+
+[patch.crates-io]
+# Local fix for outlook-pst 1.2.0: messages with bidSub = 0 (Outlook calendar
+# items without attendees or attachments) must open with no sub-node tables.
+# See vendor/outlook-pst/PATCH.md.
+outlook-pst = { path = "vendor/outlook-pst" }
 
 [profile.release]
 opt-level = 3
